@@ -31,6 +31,22 @@ function listIn(text) {
   for (const m of text.matchAll(/\{[^{}]*\}/g)) { try { const o = JSON.parse(m[0]); if (o && o.title) out.push(o); } catch { /* skip */ } }
   return out;
 }
+/* a searched answer written in prose, put into the list's shape by Gemini (no search this time, a fixed answer shape) */
+const ITEM = { type: 'OBJECT', properties: Object.fromEntries(['title', 'line', 'why', 'kind', 'date', 'time', 'venue', 'area', 'city', 'country', 'price', 'url', 'year', 'by', 'genre', 'where'].map((k) => [k, { type: 'STRING' }]).concat([['tags', { type: 'ARRAY', items: { type: 'STRING' } }]])), required: ['title'] };
+async function shapeList(key, model, notes, asked, ms) {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: `This was asked:\n${asked}\n\nThis was found:\n${notes.slice(0, 12000)}\n\nPut every real item found into the list, with its fields; "" for anything not said. Never add items that were not found.` }] }],
+      generationConfig: { temperature: 0.1, responseMimeType: 'application/json', responseSchema: { type: 'ARRAY', items: ITEM } },
+    }),
+    signal: AbortSignal.timeout(Math.max(5000, ms)),
+  });
+  if (!r.ok) return [];
+  const out = await r.json().catch(() => ({}));
+  const t = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
+  try { const v = JSON.parse(t); return Array.isArray(v) ? v : []; } catch { return []; }
+}
 /* the days a "when" means, from today (YYYY-MM-DD) */
 function range(when, today) {
   const d = new Date(today + 'T00:00:00Z'), day = (n) => new Date(d.getTime() + n * 86400000).toISOString().slice(0, 10);
@@ -143,7 +159,13 @@ module.exports = async (req, res) => {
       const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
       raw = listIn(text);
       if (Array.isArray(raw) && raw.length) break;
-      last = { status: 502, error: 'Gemini found nothing that fits.' };
+      /* a searched answer written as prose, with no list in it: a second, plain step puts it into the list's shape */
+      if (text.trim().length > 80 && Date.now() - started < 46000) {
+        raw = await shapeList(key, model, text, prompt, Math.min(18000, 54000 - (Date.now() - started))).catch(() => []);
+        if (raw.length) break;
+      }
+      last = { status: 502, error: text.trim() ? 'Gemini found nothing that fits.' : 'Gemini sent an empty answer.' };
+      console.log('discover: no list from', model, withSearch, JSON.stringify(text.slice(0, 300)));
     }
     if (!Array.isArray(raw) || !raw.length) return res.status(last.status === 429 ? 429 : 502).json({ error: last.status === 429 ? 'Today’s free limit is used up. Try again tomorrow.' : last.error });
     const list = arr(raw, 12).map((x) => {
