@@ -14,7 +14,7 @@
  * (a recipe blog's full method) and its video itself when it is short enough to send (got.media).
  * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips?, media? } } or { error }
  */
-const { geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
+const { pagePictures, geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
 
 const S = (description) => ({ type: 'STRING', description });
 const LIST = (items, description) => ({ type: 'ARRAY', items, description });
@@ -40,6 +40,7 @@ const SCHEMA = OBJ({
   places: LIST(OBJ({
     name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'),
     kind: S('café, restaurant, beach, viewpoint, hotel, shop…'), why: S('what is good there, a few words, or empty'),
+    price: S('the price as said or shown, e.g. "$40 a night", "₹1,200 for two", or empty'), facilities: LIST(S('one facility or feature, 1 to 3 words: pool, breakfast, rooftop, private balcony, bathtub, river view, wifi, parking…'), 'what it has, as said or shown; at most 10'),
   }, ['name']), 'every place named (cafés, restaurants, spots, hotels); only real names that are said or shown'),
   products: LIST(OBJ({
     name: S('the product'), brand: S('brand, or empty'), price: S('price as said, e.g. "₹1,299", or empty'), why: S('a few words, or empty'),
@@ -56,13 +57,23 @@ const SCHEMA = OBJ({
     venue: S('venue, or empty'), city: S('city, or empty'), kind: S('festival, concert, exhibition, market, workshop, comedy, sports, party…'),
   }, ['name'], 'only when it is about one event someone could go to'),
   article: S('when it is a talk, an explainer, advice, news or an article: what it says, written out to read in 2 to 5 short paragraphs separated by blank lines; else empty'),
+  blog: OBJ({
+    title: S('the linked post’s own title'),
+    summary: S('what the post covers, 1 to 3 short sentences'),
+    places: LIST(OBJ({
+      name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'),
+      kind: S('hotel, café, restaurant, beach, viewpoint, shop…'), why: S('what the post says is good there, a few words, or empty'),
+      price: S('its price as the post says, or empty'), facilities: LIST(S('one facility or feature, 1 to 3 words'), 'what the post says it has; at most 10'),
+    }, ['name']), 'every place the post lists, in its order'),
+    tips: LIST(S('one short useful tip from the post'), 'at most 6'),
+  }, ['title'], 'ONLY when a separate linked page (a blog post or article the save links to) is given: what that whole page covers. Leave it out otherwise'),
 }, ['title', 'summary', 'app', 'collection']);
 
 const PROMPT = (apps) => [
   'Someone saved this from the internet (a reel, a TikTok, a YouTube video, a web page) or typed it as a note, to come back to later.',
   'Pull out everything useful so they can act on it without opening it again: a recipe’s ingredients and steps, every place named, every product, every book or film recommended, a workout’s moves, useful tips.',
   'Use only what is in the content: the video, the caption, the page words, the text on the picture. Never invent places, ingredients, products or prices.',
-  'Pull out what THE SAVE ITSELF is about. When it is about one place, one dish or one product (one hotel, one café), give just that one; a page it links to only fills in that one’s details (its name, area, what is good). List several only when the save itself is a list ("10 cafés in Goa", a haul). Never copy a linked page’s other places, products or recipes into the answer.',
+  'Pull out what THE SAVE ITSELF is about. When it is about one place, one dish or one product (one hotel, one café), give just that one; a page it links to only fills in that one’s details (its name, area, what is good). List several only when the save itself is a list ("10 cafés in Goa", a haul). Never copy a linked page’s other places, products or recipes into the answer’s own sections: the linked page as a whole goes in "blog" (its title, what it covers, every place it lists, its tips).',
   'A cooking video counts as a recipe even with only hashtags under it: what is seen going into the pan is in the content.',
   'For a note the person typed, you may add well-known facts (a book’s author, a film’s year, the city a famous place is in).',
   'Leave out sections that do not apply. Write in plain English (translate Tamil or Hindi).',
@@ -113,13 +124,13 @@ async function gemini(key, parts, video, model, ms) {
 /* keep the answer small and plain, whatever came back */
 const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
-function clean(g, apps) {
+function clean(g, apps, linked) {
   const app = apps[g.app] ? g.app : '';
   const out = { title: str(g.title, 80), summary: str(g.summary, 220), app, collection: app && apps[app].includes(g.collection) ? g.collection : '' };
   if (g.recipe && arr(g.recipe.ingredients, 40).length) {
     out.recipe = { name: str(g.recipe.name, 80), time: str(g.recipe.time, 30), serves: str(g.recipe.serves, 30), ingredients: arr(g.recipe.ingredients, 40).map((x) => str(x, 90)).filter(Boolean), steps: arr(g.recipe.steps, 25).map((x) => str(x, 300)).filter(Boolean) };
   }
-  const places = arr(g.places, 20).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
+  const places = arr(g.places, 20).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 100), price: str(p && p.price, 40), facilities: arr(p && p.facilities, 10).map((x) => str(x, 30)).filter(Boolean) })).filter((p) => p.name);
   if (places.length) out.places = places;
   const products = arr(g.products, 20).map((p) => ({ name: str(p && p.name, 90), brand: str(p && p.brand, 40), price: str(p && p.price, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
   if (products.length) out.products = products;
@@ -136,6 +147,12 @@ function clean(g, apps) {
   if (g.event && g.event.name) out.event = { name: str(g.event.name, 90), date: /^\d{4}-\d{2}-\d{2}$/.test(String(g.event.date)) ? g.event.date : '', time: str(g.event.time, 30), venue: str(g.event.venue, 80), city: str(g.event.city, 40), kind: str(g.event.kind, 30).toLowerCase() };
   const article = String(g.article || '').trim().slice(0, 4000);
   if (article.length > 80) out.article = article;
+  /* the post the save links to, as a whole (its address comes from here, never from Gemini) */
+  if (linked && g.blog && g.blog.title) {
+    const bp = arr(g.blog.places, 30).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 120), price: str(p && p.price, 40), facilities: arr(p && p.facilities, 10).map((x) => str(x, 30)).filter(Boolean) })).filter((p) => p.name);
+    let site = ''; try { site = new URL(linked).hostname.replace(/^www\./, ''); } catch { /* none */ }
+    out.blog = { title: str(g.blog.title, 120), summary: str(g.blog.summary, 400), url: linked, site, places: bp, tips: arr(g.blog.tips, 6).map((x) => str(x, 200)).filter(Boolean) };
+  }
   return out;
 }
 
@@ -156,7 +173,7 @@ module.exports = async (req, res) => {
   const started = Date.now();
   try {
     const parts = [{ text: PROMPT(apps) }];
-    let video = false, pin = null, media = null;
+    let video = false, pin = null, media = null, linked = null;
     if (url && isYouTube(url) && watchUrl(url)) {
       /* Gemini watches a public YouTube video itself */
       parts.push({ text: `A YouTube video${known ? ' titled "' + known + '"' : ''}.${typed ? ' The person also wrote: ' + typed : ''}` });
@@ -171,6 +188,7 @@ module.exports = async (req, res) => {
       ].filter(Boolean).join('\n');
       /* the page the pin links to (often a recipe blog) has the whole method */
       const page = pin.source && !isYouTube(pin.source) ? await readPage(pin.source).catch(() => null) : null;
+      if (page) linked = page;
       if (page) words += '\n\nThe page the pin links to (' + page.url.href + '), only to fill in the details of what the pin itself is about; it may also list many other things, which are not part of this save:\nPage words: ' + pageText(page.html, 14000);
       parts.push({ text: `Saved link: ${url}\n${typed ? 'The person wrote: ' + typed + '\n' : ''}${words}` });
       /* the pin's video itself: Gemini watches it and reads the words on screen (or the YouTube video it links to) */
@@ -214,8 +232,14 @@ module.exports = async (req, res) => {
       console.log('extract: failed', r.status, safeError(r.error));
       return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up. Try again tomorrow.' : 'Gemini said: ' + safeError(r.error) });
     }
-    const got = clean(r.got || {}, apps);
+    const got = clean(r.got || {}, apps, linked && linked.url.href);
     if (media) got.media = media;
+    /* pictures from the linked post: its cover, each place it lists, and the save's own place */
+    if (linked) {
+      const named = (list) => pagePictures(linked.html, linked.url, list.map((p) => p.name));
+      if (got.blog) { const pp = named(got.blog.places); if (pp.cover) got.blog.image = pp.cover; got.blog.places.forEach((p, i) => { if (pp.pics[i]) p.image = pp.pics[i]; }); }
+      if (got.places) { const pp = named(got.places); got.places.forEach((p, i) => { if (pp.pics[i]) p.image = pp.pics[i]; }); }
+    }
     return res.status(200).json({ got });
   } catch (e) {
     console.log('extract: crashed', e && e.message);

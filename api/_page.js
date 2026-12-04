@@ -120,6 +120,53 @@ function safeError(msg) {
   return String(msg || '').replace(/[A-Za-z0-9._@-]{20,}|\S*@\S*/g, '…').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
+/* a blog's pictures: the cover, and for each name (a hotel, a café) the first photo after it in the post */
+function imgUrl(tag, base) {
+  const a = (n) => (tag.match(new RegExp(`\\s${n}=["']([^"']+)["']`, 'i')) || [])[1] || '';
+  /* the biggest size up to 1200 wide from a srcset, else the picture itself */
+  const set = (a('data-lazy-srcset') || a('data-srcset') || a('srcset')).split(',').map((x) => x.trim().split(/\s+/)).filter((x) => x[0]).map(([s, w]) => ({ s, w: parseInt(w, 10) || 0 }));
+  const big = set.filter((x) => x.w <= 1200).sort((p, q) => q.w - p.w)[0];
+  let u = (big && big.s) || a('data-lazy-src') || a('data-src') || a('data-orig-file') || a('src');
+  u = decode(u);
+  if (!u || /^data:|\.svg(\?|$)|gravatar|emoji|pixel|logo|icon|avatar|badge|button|spinner|blank\.gif/i.test(u)) return '';
+  const w = Number(a('width')) || 0;
+  if (w && w < 200) return '';
+  try { const x = new URL(u, base); return x.protocol === 'https:' ? x.href : ''; } catch { return ''; }
+}
+function pagePictures(html, base, names) {
+  const body = html.replace(/<(script|style|noscript|nav|header|footer|aside)[^>]*>[\s\S]*?<\/\1>/gi, (m) => ' '.repeat(m.length));
+  const cover = (() => { const c = meta(html, ['og:image:secure_url', 'og:image', 'twitter:image']); try { return c ? new URL(c, base).href : ''; } catch { return ''; } })();
+  const used = new Set(cover ? [cover] : []);
+  /* every photo in the post, with the words of its alt text and file name */
+  const imgs = [...body.matchAll(/<img\b[^>]*>/gi)].map((m) => {
+    const u = imgUrl(m[0], base), alt = decode((m[0].match(/\salt=["']([^"']*)["']/i) || [])[1] || '');
+    return { u, at: m.index, words: (alt + ' ' + u.split('/').pop().replace(/\.\w+$/, '').replace(/-\d+x\d+$/, '')).toLowerCase().replace(/[-_]+/g, ' ') };
+  }).filter((x) => x.u);
+  const COMMON = /^(the|and|hotel|hotels|resort|spa|villa|villas|boutique|homestay|hostel|inn|lodge|house|cafe|café|restaurant|bar|beach|by|of|at|in|de|la|le|el)$/;
+  const pics = names.map((name, i) => {
+    const words = String(name || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 1);
+    const own = words.filter((w) => !COMMON.test(w) && !(names.length > 1 && names.every((x) => String(x).toLowerCase().includes(w))));
+    const key = own.length ? own : words;
+    if (!key.length) return '';
+    /* 1. a photo whose alt text or file name says this place's own words */
+    let best = null, top = 0;
+    for (const im of imgs) {
+      if (used.has(im.u)) continue;
+      const hit = key.filter((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(im.words)).length / key.length;
+      if (hit > top) { top = hit; best = im; }
+    }
+    if (best && top >= 0.5) { used.add(best.u); return best.u; }
+    /* 2. the photo nearest the place's own heading */
+    const h = [...body.matchAll(/<h[2-4][^>]*>([\s\S]*?)<\/h[2-4]>/gi)].find((m) => key.every((w) => decode(m[1].replace(/<[^>]+>/g, ' ')).toLowerCase().includes(w)));
+    if (!h) return '';
+    const near = imgs.filter((im) => !used.has(im.u) && Math.abs(im.at - h.index) < 5000).sort((a, b) => (a.at > h.index ? 0 : 2500) + Math.abs(a.at - h.index) - ((b.at > h.index ? 0 : 2500) + Math.abs(b.at - h.index)))[0];
+    if (near) { used.add(near.u); return near.u; }
+    void i;
+    return '';
+  });
+  return { cover, pics };
+}
+
 const isYouTube = (url) => /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(url);
 
 /* ---------- Pinterest: a pin's own data from Pinterest's public pin widget feed ---------- */
@@ -201,4 +248,4 @@ async function readPin(url) {
   };
 }
 
-module.exports = { geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
+module.exports = { pagePictures, geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
