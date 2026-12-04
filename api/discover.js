@@ -10,7 +10,7 @@
  * Reply: { list: [ { title, line, why, kind, city, area, date, venue, year, by, genre, where, url, image, recipe? } ] }
  * Signed-in Logtra users only; the same GEMINI_API_KEY as the voice and the save reader.
  */
-const { geminiKey, safeError, cors, signedIn } = require('./_page');
+const { placePic, geminiKey, safeError, cors, signedIn } = require('./_page');
 
 const KINDS = ['recipes', 'events', 'eats', 'cafes', 'watch', 'reads', 'play'];
 const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
@@ -81,7 +81,7 @@ module.exports = async (req, res) => {
     const tries = [...(search ? models.map((m) => [m, true]) : []), ...models.map((m) => [m, false])];
     let raw = [], last = { status: 502, error: 'Could not find any right now.' };
     for (const [model, withSearch] of tries) {
-      const left = 55000 - (Date.now() - started);
+      const left = 48000 - (Date.now() - started);
       if (left < 8000) break;
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
@@ -118,6 +118,11 @@ module.exports = async (req, res) => {
       }
       return o;
     }).filter((o) => o.title);
+    /* restaurants, cafés and events: a photo of the place (Wikimedia Commons), else of what it is known for */
+    if (['eats', 'cafes', 'events'].includes(b.kind)) {
+      const pics = await Promise.all(list.map((o) => placePic({ name: b.kind === 'events' ? o.venue || o.title : o.title, city: o.city, kind: o.kind, why: o.why || o.line }).catch(() => '')));
+      pics.forEach((p, i) => { if (p && !list[i].image) list[i].image = p; });
+    }
     if (['watch', 'reads', 'play'].includes(b.kind)) {
       const pics = await Promise.all(list.map((o) => wikiPic(o.title, b.kind)));
       pics.forEach((p, i) => { list[i].image = p; });

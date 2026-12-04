@@ -14,7 +14,7 @@
  * (a recipe blog's full method) and its video itself when it is short enough to send (got.media).
  * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips?, media? } } or { error }
  */
-const { pagePictures, geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
+const { placePic, pagePictures, geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
 
 const S = (description) => ({ type: 'STRING', description });
 const LIST = (items, description) => ({ type: 'ARRAY', items, description });
@@ -311,6 +311,9 @@ module.exports = async (req, res) => {
     }
     const got = clean(r.got || {}, apps, linked && linked.url.href);
     if (media) got.media = media;
+    /* a photo for each place still without one (Wikimedia Commons, Wikipedia, or its dish) */
+    const bare = [...(got.places || []), ...((got.blog && got.blog.places) || [])].filter((p) => !p.image).slice(0, 12);
+    await Promise.all(bare.map(async (p) => { const pic = await placePic(p).catch(() => ''); if (pic) p.image = pic; }));
     /* a poster for each film, show, book or game, from Wikipedia */
     if (got.works) await Promise.all(got.works.slice(0, 10).map(async (w) => { const pic = await poster(w.title, w.kind, w.year).catch(() => ''); if (pic) w.image = pic; }));
     /* pictures from the linked post: its cover, each place it lists, and the save's own place */

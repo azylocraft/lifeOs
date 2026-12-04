@@ -167,6 +167,41 @@ function pagePictures(html, base, names) {
   return { cover, pics };
 }
 
+/* ---------- a photo for a restaurant, café, hotel or spot, free: Wikimedia Commons, then Wikipedia, then its dish ---------- */
+const WM = { 'user-agent': 'Logtra/1.0 (+https://logtra.vercel.app)' };
+const GENERIC = /^(the|and|of|a|an|hotel|hotels|restaurant|restaurants|cafe|café|cafes|biryani|briyani|shop|mess|kitchen|bar|grill|house|family|veg|non|new|old|best|famous|original|branch|chennai|madras|bangalore|bengaluru|mumbai|delhi|hyderabadi|india|indian|south|north|food|foods|corner|point|center|centre|spot|stall|express|dhaba|inn|resort|spa|villa)$/;
+const ownWords = (name) => String(name || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 2 && !GENERIC.test(w));
+async function commonsPic(name, city) {
+  const words = ownWords(name);
+  if (!words.length) return '';
+  const r = await fetch('https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url&iiurlwidth=500&gsrsearch=' + encodeURIComponent(`${name} ${city || ''}`.trim()), { headers: WM, signal: AbortSignal.timeout(5000) });
+  if (!r.ok) return '';
+  const pages = Object.values(((await r.json()) || {}).query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+  const hit = pages.find((p) => /\.(jpe?g|png|webp)$/i.test(p.title) && words.some((w) => p.title.toLowerCase().includes(w)));
+  return (hit && hit.imageinfo && hit.imageinfo[0] && (hit.imageinfo[0].thumburl || hit.imageinfo[0].url)) || '';
+}
+async function wikiThumb(q, mustHave) {
+  const r = await fetch('https://en.wikipedia.org/w/rest.php/v1/search/title?limit=3&q=' + encodeURIComponent(q), { headers: WM, signal: AbortSignal.timeout(4000) });
+  if (!r.ok) return '';
+  const p = (((await r.json()) || {}).pages || []).find((x) => x.thumbnail && (!mustHave.length || mustHave.some((w) => x.title.toLowerCase().includes(w))));
+  return p ? 'https:' + String(p.thumbnail.url).replace(/^https?:/, '').replace(/\/\d+px-/, '/400px-') : '';
+}
+/* what a place is known for, as a dish or a thing with a good picture */
+const DISHES = [[/biry?ani/i, 'Biryani'], [/idli/i, 'Idli'], [/dosa/i, 'Dosa'], [/parotta|porotta/i, 'Parotta'], [/chicken 65/i, 'Chicken 65'], [/meals|thali|kongu|chettinad|south indian/i, 'Thali'],
+  [/momo/i, 'Momo (food)'], [/pizza/i, 'Pizza'], [/burger/i, 'Hamburger'], [/sushi/i, 'Sushi'], [/ramen/i, 'Ramen'], [/shawarma/i, 'Shawarma'], [/kebab/i, 'Kebab'],
+  [/dessert|ice ?cream|gelato/i, 'Ice cream'], [/cake|bakery|pastr/i, 'Cake'], [/tea\b|chai/i, 'Masala chai'], [/coffee|caf[eé]|brunch/i, 'Coffee'], [/seafood|fish/i, 'Fish curry'], [/chinese/i, 'Chinese cuisine'], [/pub|bar\b|brewery/i, 'Beer']];
+async function placePic(p) {
+  const name = String(p.name || ''), city = String(p.city || '');
+  const own = await commonsPic(name, city).catch(() => '');
+  if (own) return own;
+  const words = ownWords(name);
+  const wiki = words.length ? await wikiThumb(`${name} ${city}`.trim(), words).catch(() => '') : '';
+  if (wiki) return wiki;
+  const what = `${name} ${p.kind || ''} ${p.why || ''}`;
+  const dish = (DISHES.find(([re]) => re.test(what)) || [])[1];
+  return dish ? wikiThumb(dish, [dish.split(' ')[0].toLowerCase()]).catch(() => '') : '';
+}
+
 const isYouTube = (url) => /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(url);
 
 /* ---------- Pinterest: a pin's own data from Pinterest's public pin widget feed ---------- */
@@ -248,4 +283,4 @@ async function readPin(url) {
   };
 }
 
-module.exports = { pagePictures, geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
+module.exports = { placePic, pagePictures, geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
