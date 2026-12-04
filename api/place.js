@@ -68,21 +68,29 @@ module.exports = async (req, res) => {
     (stay ? 'Write what guests say: rating, price per night, rooms, cleanliness, location, service, amenities, food, parking, and tips.'
       : 'Write what diners say: rating, price for two, opening hours, signature dish, popular dishes, what is best in the morning, at lunch and in the evening, portion size, taste and quality, freshness, ambience and seating, customer service, waiting time, busiest times, parking, restrooms, who it suits, veg or non-veg, and tips.') +
     ' Short lines. Only what you find; say "not mentioned" for the rest.';
-  for (const model of MODELS()) {
-    if (Date.now() - started > 30000) break;
-    const r = await gemini(key, model, { contents: [{ parts: [{ text: ask }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2 } }, 28000);
-    if (r.text) { notes = r.text; break; }
+  /* with Google Search on two models; then, if search is busy or used up, from what Gemini knows of the place */
+  let searched = true;
+  const tries = [...MODELS().slice(0, 2).map((m) => [m, true]), ...MODELS().map((m) => [m, false])];
+  for (const [model, withSearch] of tries) {
+    const left = 36000 - (Date.now() - started);
+    if (left < 6000) break;
+    const r = await gemini(key, model, {
+      contents: [{ parts: [{ text: ask + (withSearch ? '' : ' Search is not available: answer from what you know about this exact place, and say "not known" when unsure.') }] }],
+      ...(withSearch ? { tools: [{ google_search: {} }] } : {}), generationConfig: { temperature: 0.2 },
+    }, Math.min(left, withSearch ? 18000 : 12000));
+    if (r.text) { notes = r.text; searched = withSearch; break; }
     last = r;
+    console.log('place:', model, withSearch, r.status, r.error);
   }
-  if (!notes) return res.status(last.status === 429 ? 429 : 502).json({ error: last.status === 429 ? 'Today’s free searches are used up. Try again tomorrow.' : last.error });
+  if (!notes) return res.status(last.status === 429 ? 429 : 502).json({ error: last.status === 429 ? 'Today’s free Gemini use is up. Try again tomorrow.' : 'Gemini said: ' + last.error });
   /* 2. into the profile */
   for (const model of MODELS()) {
-    if (Date.now() - started > 52000) break;
+    if (Date.now() - started > 50000) break;
     const r = await gemini(key, model, {
       contents: [{ parts: [{ text: `Put these review notes about "${name}" into the fields. Leave a field empty when the notes don't say it ("not mentioned" = empty). Never add anything.\n\n${notes}` }] }],
       generationConfig: { temperature: 0.1, responseMimeType: 'application/json', responseSchema: SCHEMA },
-    }, 20000);
-    if (!r.text) continue;
+    }, Math.min(14000, 56000 - (Date.now() - started)));
+    if (!r.text) { last = r; continue; }
     let g; try { g = JSON.parse(r.text); } catch { continue; }
     const profile = {};
     for (const [k, v] of Object.entries(SCHEMA.properties)) {
@@ -90,8 +98,9 @@ module.exports = async (req, res) => {
       if (Array.isArray(val) ? val.length : val && !/^not (mentioned|known|found)/i.test(val)) profile[k] = val;
     }
     profile.at = new Date().toISOString().slice(0, 10);
+    if (!searched) profile.known = 'From what Gemini knows (search was busy)';
     return res.status(200).json({ profile });
   }
-  return res.status(502).json({ error: 'Could not put the reviews together. Try again.' });
+  return res.status(502).json({ error: 'Could not put the reviews together. ' + (last.error ? 'Gemini said: ' + last.error : 'Try again.') });
 };
 module.exports.config = { maxDuration: 60 };
