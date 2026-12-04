@@ -73,23 +73,35 @@ module.exports = async (req, res) => {
   const today = new Date().toISOString().slice(0, 10);
   const search = b.kind !== 'recipes';
   try {
-    const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: ask(b, today) + '\nOnly real things; never invent places, events or titles.' }] }],
-        ...(search ? { tools: [{ google_search: {} }] } : {}),
-        generationConfig: { temperature: 0.5 },
-      }),
-      signal: AbortSignal.timeout(50000),
-    });
-    const out = await r.json().catch(() => ({}));
-    if (!r.ok) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free limit is used up.' : safeError(out.error && out.error.message) || 'Could not find any right now.' });
-    const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
-    const a = text.indexOf('['), z = text.lastIndexOf(']');
-    let raw = [];
-    try { raw = JSON.parse(text.slice(a, z + 1)); } catch { raw = []; }
+    /* one model after another, with Google Search first and then without it (search can be busy, used up or
+       not allowed on a model): the first answer that holds a list wins */
+    const prompt = ask(b, today) + '\nOnly real things; never invent places, events or titles.';
+    const started = Date.now();
+    const models = [...new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'])];
+    const tries = [...(search ? models.map((m) => [m, true]) : []), ...models.map((m) => [m, false])];
+    let raw = [], last = { status: 502, error: 'Could not find any right now.' };
+    for (const [model, withSearch] of tries) {
+      const left = 55000 - (Date.now() - started);
+      if (left < 8000) break;
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt + (withSearch ? '' : '\nAnswer from what you know (no search is available now).') }] }],
+          ...(withSearch ? { tools: [{ google_search: {} }] } : {}),
+          generationConfig: { temperature: 0.5 },
+        }),
+        signal: AbortSignal.timeout(Math.min(left - 2000, withSearch ? 30000 : 25000)),
+      }).catch((e) => ({ ok: false, status: 504, json: async () => ({ error: { message: String((e && e.message) || e) } }) }));
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) { last = { status: r.status, error: safeError(out.error && out.error.message) || 'Could not find any right now.' }; console.log('discover:', model, withSearch, r.status, last.error); continue; }
+      const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
+      const a = text.indexOf('['), z = text.lastIndexOf(']');
+      try { raw = JSON.parse(text.slice(a, z + 1)); } catch { raw = []; }
+      if (Array.isArray(raw) && raw.length) break;
+      last = { status: 502, error: 'Gemini found nothing that fits.' };
+    }
+    if (!Array.isArray(raw) || !raw.length) return res.status(last.status === 429 ? 429 : 502).json({ error: last.status === 429 ? 'Today’s free limit is used up. Try again tomorrow.' : last.error });
     const list = arr(raw, 12).map((x) => {
       const o = {
         title: str(x && x.title, 90), line: str(x && x.line, 140), why: str(x && x.why, 140), kind: str(x && x.kind, 40), city: str(x && x.city, 40), area: str(x && x.area, 60),
