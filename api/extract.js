@@ -131,6 +131,23 @@ async function gemini(key, parts, video, model, ms) {
   try { return { got: JSON.parse(text) }; } catch { return { status: 502, error: 'Gemini’s answer could not be read.' }; }
 }
 
+/* an anime's (or a manga's) cover from AniList, only when one of its names is this title */
+const norm = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\b(the|a|an|and)\b/g, ' ').replace(/\s+/g, ' ').trim();
+async function aniPic(title, kind) {
+  const type = kind === 'book' ? 'MANGA' : 'ANIME';
+  const query = 'query($s:String,$t:MediaType){Page(perPage:5){media(search:$s,type:$t){title{romaji english native}synonyms coverImage{extraLarge large}}}}';
+  const r = await fetch('https://graphql.anilist.co', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ query, variables: { s: title, t: type } }), signal: AbortSignal.timeout(5000) });
+  if (!r.ok) return '';
+  const list = ((((await r.json()) || {}).data || {}).Page || {}).media || [];
+  const want = norm(title);
+  const hit = list.find((m) => [m.title.romaji, m.title.english, m.title.native, ...(m.synonyms || [])].some((n) => { const x = norm(n); return x && (x === want || (want.length > 6 && (x.includes(want) || want.includes(x)))); }));
+  return hit ? hit.coverImage.extraLarge || hit.coverImage.large || '' : '';
+}
+/* a poster: an anime's from AniList, else a film's, a show's or a book's from Wikipedia */
+async function poster(title, kind, year) {
+  if (['show', 'film', 'book'].includes(kind)) { const a = await aniPic(title, kind).catch(() => ''); if (a) return a; }
+  return wikiPic(title, kind, year);
+}
 /* a poster or cover from Wikipedia: "Title (2006 film)", "Title (film)", "Title (TV series)", … */
 async function wikiPic(title, kind, year) {
   const k = String(kind || '');
@@ -270,7 +287,7 @@ module.exports = async (req, res) => {
     const got = clean(r.got || {}, apps, linked && linked.url.href);
     if (media) got.media = media;
     /* a poster for each film, show, book or game, from Wikipedia */
-    if (got.works) await Promise.all(got.works.slice(0, 10).map(async (w) => { const pic = await wikiPic(w.title, w.kind, w.year).catch(() => ''); if (pic) w.image = pic; }));
+    if (got.works) await Promise.all(got.works.slice(0, 10).map(async (w) => { const pic = await poster(w.title, w.kind, w.year).catch(() => ''); if (pic) w.image = pic; }));
     /* pictures from the linked post: its cover, each place it lists, and the save's own place */
     if (linked) {
       const named = (list) => pagePictures(linked.html, linked.url, list.map((p) => p.name));
