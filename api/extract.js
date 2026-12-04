@@ -38,7 +38,7 @@ const SCHEMA = OBJ({
     cost: { type: 'NUMBER', description: 'rough cost in Indian rupees of all the ingredients' },
   }, ['name', 'ingredients', 'steps'], 'only when there is a recipe'),
   places: LIST(OBJ({
-    name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'),
+    name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'), country: S('country, in English, e.g. Vietnam, India, or empty'),
     kind: S('café, restaurant, beach, viewpoint, hotel, shop…'), why: S('what is good there, a few words, or empty'),
     price: S('the price as said or shown, e.g. "$40 a night", "₹1,200 for two", or empty'), facilities: LIST(S('one facility or feature, 1 to 3 words: pool, breakfast, rooftop, private balcony, bathtub, river view, wifi, parking…'), 'what it has, as said or shown; at most 10'),
   }, ['name']), 'every place named (cafés, restaurants, spots, hotels); only real names that are said or shown'),
@@ -54,14 +54,14 @@ const SCHEMA = OBJ({
   tips: LIST(S('one short useful tip'), 'other useful points, at most 6'),
   event: OBJ({
     name: S('the event'), date: S('its date as YYYY-MM-DD if said, else empty'), time: S('time if said, or empty'),
-    venue: S('venue, or empty'), city: S('city, or empty'), kind: S('festival, concert, exhibition, market, workshop, comedy, sports, party…'),
+    venue: S('venue, or empty'), city: S('city, or empty'), country: S('country, in English, or empty'), kind: S('festival, concert, exhibition, market, workshop, comedy, sports, party…'),
   }, ['name'], 'only when it is about one event someone could go to'),
   article: S('when it is a talk, an explainer, advice, news or an article: what it says, written out to read in 2 to 5 short paragraphs separated by blank lines; else empty'),
   blog: OBJ({
     title: S('the linked post’s own title'),
     summary: S('what the post covers, 1 to 3 short sentences'),
     places: LIST(OBJ({
-      name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'),
+      name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'), country: S('country, in English, e.g. Vietnam, India, or empty'),
       kind: S('hotel, café, restaurant, beach, viewpoint, shop…'), why: S('what the post says is good there, a few words, or empty'),
       price: S('its price as the post says, or empty'), facilities: LIST(S('one facility or feature, 1 to 3 words'), 'what the post says it has; at most 10'),
     }, ['name']), 'every place the post lists, in its order'),
@@ -130,7 +130,7 @@ function clean(g, apps, linked) {
   if (g.recipe && arr(g.recipe.ingredients, 40).length) {
     out.recipe = { name: str(g.recipe.name, 80), time: str(g.recipe.time, 30), serves: str(g.recipe.serves, 30), ingredients: arr(g.recipe.ingredients, 40).map((x) => str(x, 90)).filter(Boolean), steps: arr(g.recipe.steps, 25).map((x) => str(x, 300)).filter(Boolean) };
   }
-  const places = arr(g.places, 20).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 100), price: str(p && p.price, 40), facilities: arr(p && p.facilities, 10).map((x) => str(x, 30)).filter(Boolean) })).filter((p) => p.name);
+  const places = arr(g.places, 20).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), country: str(p && p.country, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 100), price: str(p && p.price, 40), facilities: arr(p && p.facilities, 10).map((x) => str(x, 30)).filter(Boolean) })).filter((p) => p.name);
   if (places.length) out.places = places;
   const products = arr(g.products, 20).map((p) => ({ name: str(p && p.name, 90), brand: str(p && p.brand, 40), price: str(p && p.price, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
   if (products.length) out.products = products;
@@ -144,12 +144,12 @@ function clean(g, apps, linked) {
     out.recipe.diet = arr(g.recipe.diet, 6).map((x) => str(x, 20).toLowerCase()).filter(Boolean);
     for (const k of ['calories', 'protein', 'carbs', 'fat', 'cost']) { const n = Math.round(Number(g.recipe[k]) || 0); if (n > 0 && n < 100000) out.recipe[k] = n; }
   }
-  if (g.event && g.event.name) out.event = { name: str(g.event.name, 90), date: /^\d{4}-\d{2}-\d{2}$/.test(String(g.event.date)) ? g.event.date : '', time: str(g.event.time, 30), venue: str(g.event.venue, 80), city: str(g.event.city, 40), kind: str(g.event.kind, 30).toLowerCase() };
+  if (g.event && g.event.name) out.event = { name: str(g.event.name, 90), date: /^\d{4}-\d{2}-\d{2}$/.test(String(g.event.date)) ? g.event.date : '', time: str(g.event.time, 30), venue: str(g.event.venue, 80), city: str(g.event.city, 40), country: str(g.event.country, 40), kind: str(g.event.kind, 30).toLowerCase() };
   const article = String(g.article || '').trim().slice(0, 4000);
   if (article.length > 80) out.article = article;
   /* the post the save links to, as a whole (its address comes from here, never from Gemini) */
   if (linked && g.blog && g.blog.title) {
-    const bp = arr(g.blog.places, 30).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 120), price: str(p && p.price, 40), facilities: arr(p && p.facilities, 10).map((x) => str(x, 30)).filter(Boolean) })).filter((p) => p.name);
+    const bp = arr(g.blog.places, 30).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), country: str(p && p.country, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 120), price: str(p && p.price, 40), facilities: arr(p && p.facilities, 10).map((x) => str(x, 30)).filter(Boolean) })).filter((p) => p.name);
     let site = ''; try { site = new URL(linked).hostname.replace(/^www\./, ''); } catch { /* none */ }
     out.blog = { title: str(g.blog.title, 120), summary: str(g.blog.summary, 400), url: linked, site, places: bp, tips: arr(g.blog.tips, 6).map((x) => str(x, 200)).filter(Boolean) };
   }
