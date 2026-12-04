@@ -132,6 +132,25 @@ async function gemini(key, parts, video, model, ms) {
   try { return { got: JSON.parse(text) }; } catch { return { status: 502, error: 'Gemini’s answer could not be read.' }; }
 }
 
+/* a typed name, looked up with Google Search (search and a fixed answer shape can't be asked together, so this is a
+   first, plain-text step): what it is, where, prices, what it is known for, or a film's makers and cast */
+async function lookUp(key, text) {
+  const q = 'Look this up and say in a few short lines what it is. For a place: its kind, address area, city, state, country, ' +
+    'price for two or per night, what it is known for, opening hours and rating if known. For a film, show, book or game: year, ' +
+    'director or author, main cast, crew, runtime, language, where to watch, and the story in one line. Only facts you find.\n\n' + text;
+  for (const model of [...new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash'])]) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ contents: [{ parts: [{ text: q }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2 } }),
+      signal: AbortSignal.timeout(25000),
+    }).catch(() => null);
+    if (!r || !r.ok) continue;
+    const out = await r.json().catch(() => ({}));
+    const t = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('').trim();
+    if (t) return t.slice(0, 3000);
+  }
+  return '';
+}
 /* an anime's (or a manga's) cover from AniList, only when one of its names is this title */
 const norm = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\b(the|a|an|and)\b/g, ' ').replace(/\s+/g, ' ').trim();
 async function aniPic(title, kind) {
@@ -270,6 +289,10 @@ module.exports = async (req, res) => {
       if (pic) { parts.push({ text: 'Its cover picture (read any text on it):' }); parts.push(pic); }
     } else {
       parts.push({ text: 'A note the person typed: ' + typed });
+      /* a name alone ("SS Hyderabad Biryani", "Inception, a film"): look it up on Google first, so the place's area,
+         city and prices, or the film's cast and crew, come from what is known about it */
+      const found = await lookUp(key, typed).catch(() => '');
+      if (found) parts.push({ text: 'What a Google search says about it (use it to fill in the details; if it is a place with branches, the person is most likely in India, Chennai first):\n' + found });
     }
 
     const until = started + 165000;
