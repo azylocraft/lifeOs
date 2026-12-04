@@ -12,7 +12,20 @@
  */
 const { placePic, geminiKey, safeError, cors, signedIn } = require('./_page');
 
-const KINDS = ['recipes', 'events', 'eats', 'cafes', 'watch', 'reads', 'play'];
+const KINDS = ['recipes', 'events', 'activities', 'eats', 'cafes', 'watch', 'reads', 'play'];
+/* the days a "when" means, from today (YYYY-MM-DD) */
+function range(when, today) {
+  const d = new Date(today + 'T00:00:00Z'), day = (n) => new Date(d.getTime() + n * 86400000).toISOString().slice(0, 10);
+  const dow = d.getUTCDay(), toSat = (6 - dow + 7) % 7;
+  switch (when) {
+    case 'today': return [today, today, 'today'];
+    case 'tomorrow': return [day(1), day(1), 'tomorrow'];
+    case 'weekend': return dow === 0 ? [today, today, 'this weekend (today, Sunday)'] : [day(toSat), day(toSat + 1), 'this weekend'];
+    case 'week': return [today, day(6), 'in the next 7 days'];
+    case 'big': return [today, day(180), 'in the next 6 months'];
+    default: return [today, day(30), 'in the next 30 days'];
+  }
+}
 const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
 
@@ -28,9 +41,23 @@ function ask(b, today) {
         + ' Prefer ones popular with Indian home cooks when no cuisine is given. Quantities in metric or cups and spoons.'
         + not + shape('title, line (one short line on why it is nice), recipe: {name, time, serves, cuisine, meal (breakfast|lunch|dinner|snack|dessert|drink), diet: [..], ingredients: ["200 g paneer", …], steps: ["…", …], calories (per serving, a number), protein (grams per serving, a number), cost (rough cost in rupees for all of it, a number)}');
     }
-    case 'events':
-      return `Search for events happening in ${city || 'Chennai, India'} from ${today} over the next 30 days${arr(b.eventKinds, 8).length ? ' of these kinds: ' + arr(b.eventKinds, 8).map((x) => str(x, 20)).join(', ') : ''}${q ? ', about "' + q + '"' : ''}. List up to 10 real ones with dates.`
-        + not + shape('title, kind (festival, concert, exhibition, market, workshop, comedy, sports, theater, party…), date (YYYY-MM-DD), venue, area, city, why (a few words), url (a page about it, if found)');
+    case 'events': {
+      const [from, to, said] = range(str(b.when, 10), today);
+      const kinds = arr(b.eventKinds, 8).map((x) => str(x, 24)).filter(Boolean);
+      const where = city || 'Chennai, India';
+      return (b.when === 'big'
+        ? `Search for the biggest events coming up ${said} (${from} to ${to}) that people from ${where} would travel for: major concerts and tours, big festivals, sports finals and tournaments, expos and fan events, in ${where}, elsewhere in that country and abroad`
+        : `Search for events happening in ${where} ${said} (${from} to ${to})`)
+        + `${kinds.length ? ' of these kinds: ' + kinds.join(', ') : ''}${q ? ', about "' + q + '"' : ''}. Look at event and ticket sites for that city. List up to 12 real ones with their dates, most popular first.`
+        + not + shape('title, kind (concert, comedy, festival, theatre, sports, exhibition, market, workshop, nightlife, kids, party…), date (YYYY-MM-DD, the first day), time (e.g. "7 pm"), venue, area, city, country, price (e.g. "₹499 onwards", "Free"), why (a few words), url (its page or ticket page, if found)');
+    }
+    case 'activities': {
+      const kinds = arr(b.eventKinds, 8).map((x) => str(x, 24)).filter(Boolean);
+      const where = city || 'Chennai, India';
+      const [from, to, said] = range(str(b.when, 10), today);
+      return `Search for things to do and activities in ${where} that are open or running ${said} (${from} to ${to})${kinds.length ? ', of these kinds: ' + kinds.join(', ') : ' (workshops and classes, adventure, outdoors, tours and walks, games and arcades, wellness, water sports, art and craft, food experiences, kids, volunteering)'}${q ? ', about "' + q + '"' : ''}. Bookable experiences and always-on places both count. List up to 12 real ones, most loved first.`
+        + not + shape('title, kind (workshop, class, adventure, outdoors, tour, games, wellness, water sports, art, food experience, kids, volunteering…), time (when it runs, e.g. "Sat–Sun 6 am", "daily 10 am–8 pm"), date (YYYY-MM-DD if it is on one day, else ""), venue, area, city, country, price (e.g. "₹1,200 per person", "Free"), why (a few words), url (its page or booking page, if found)');
+    }
     case 'eats': case 'cafes':
       return `Search for the ${b.kind === 'cafes' ? 'cafés and coffee shops' : 'restaurants'} people love most in ${city || 'Chennai, India'}${b.cuisine ? ', ' + str(b.cuisine, 30) + ' food' : ''}${q ? ', matching "' + q + '"' : ''}. List up to 10 real places that are open now.`
         + not + shape('title (the place name), kind (e.g. South Indian restaurant, café, bakery), area, city, why (what to order or why it is loved, a few words)');
@@ -106,7 +133,7 @@ module.exports = async (req, res) => {
       const o = {
         title: str(x && x.title, 90), line: str(x && x.line, 140), why: str(x && x.why, 140), kind: str(x && x.kind, 40), city: str(x && x.city, 40), area: str(x && x.area, 60),
         date: /^\d{4}-\d{2}-\d{2}$/.test(String(x && x.date)) ? x.date : '', venue: str(x && x.venue, 80), year: str(x && x.year, 8), by: str(x && x.by, 60),
-        genre: str(x && x.genre, 40), where: str(x && x.where, 60), url: /^https:\/\//.test(String(x && x.url)) ? str(x.url, 400) : '', image: '',
+        genre: str(x && x.genre, 40), where: str(x && x.where, 60), time: str(x && x.time, 40), price: str(x && x.price, 40), country: str(x && x.country, 40), url: /^https:\/\//.test(String(x && x.url)) ? str(x.url, 400) : '', image: '',
       };
       const rc = x && x.recipe;
       if (b.kind === 'recipes' && rc && Array.isArray(rc.ingredients) && rc.ingredients.length) {
@@ -119,7 +146,7 @@ module.exports = async (req, res) => {
       return o;
     }).filter((o) => o.title);
     /* restaurants, cafés and events: a photo of the place (Wikimedia Commons), else of what it is known for */
-    if (['eats', 'cafes', 'events'].includes(b.kind)) {
+    if (['eats', 'cafes', 'events', 'activities'].includes(b.kind)) {
       const pics = await Promise.all(list.map((o) => placePic({ name: b.kind === 'events' ? o.venue || o.title : o.title, city: o.city, kind: o.kind, why: o.why || o.line }).catch(() => '')));
       pics.forEach((p, i) => { if (p && !list[i].image) list[i].image = p; });
     }
