@@ -49,6 +49,7 @@ const SCHEMA = OBJ({
     title: S('title'), by: S('author, director, artist or host, or empty'), year: S('year, or empty'),
     kind: S('book, film, show, podcast, music, game or course'), where: S('where to read, watch or listen if said (Netflix, Prime Video…), or empty'),
     genre: S('genre, e.g. thriller, comedy, self-help, romance, sci-fi, or empty'),
+    format: S('for a film or a show, exactly one of: Hollywood film, Bollywood film, Tamil film, Telugu film, Malayalam film, Kannada film, Korean film, Japanese film, Chinese film, World cinema, Anime film, Animated film, Documentary, Short film, Stand-up special, TV series, Mini-series, K-drama, J-drama, C-drama, Thai drama, Turkish drama, Anime series, Cartoon, Docuseries, Reality show, Web series, Talk show; else empty'),
     plot: S('the story in one line (a logline), or empty'),
     synopsis: S('what it is about in 3 to 5 sentences, no big spoilers, or empty'),
     cast: LIST(S('one lead actor or voice'), 'the main cast, at most 6'),
@@ -180,10 +181,11 @@ function clean(g, apps, linked) {
   if (places.length) out.places = places;
   const products = arr(g.products, 20).map((p) => ({ name: str(p && p.name, 90), brand: str(p && p.brand, 40), price: str(p && p.price, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
   if (products.length) out.products = products;
+  const FORMATS = ["Hollywood film","Bollywood film","Tamil film","Telugu film","Malayalam film","Kannada film","Korean film","Japanese film","Chinese film","World cinema","Anime film","Animated film","Documentary","Short film","Stand-up special","TV series","Mini-series","K-drama","J-drama","C-drama","Thai drama","Turkish drama","Anime series","Cartoon","Docuseries","Reality show","Web series","Talk show"];
   const MOODS = /^(romance|action|comedy|drama|thriller|horror|mystery|sci-fi|fantasy|slice of life|feel-good|motivation|art film|family|coming of age|documentary|animation|musical|crime|war|sports)$/;
   const works = arr(g.works, 20).map((w) => ({
     title: str(w && w.title, 90), by: str(w && w.by, 60), year: str(w && w.year, 8), kind: str(w && w.kind, 12).toLowerCase(), where: str(w && w.where, 60), genre: str(w && w.genre, 30),
-    plot: str(w && w.plot, 200), synopsis: str(w && w.synopsis, 900), cast: arr(w && w.cast, 6).map((x) => str(x, 50)).filter(Boolean), crew: arr(w && w.crew, 8).map((x) => str(x, 70)).filter(Boolean),
+    format: FORMATS.includes(str(w && w.format, 30)) ? str(w && w.format, 30) : '', plot: str(w && w.plot, 200), synopsis: str(w && w.synopsis, 900), cast: arr(w && w.cast, 6).map((x) => str(x, 50)).filter(Boolean), crew: arr(w && w.crew, 8).map((x) => str(x, 70)).filter(Boolean),
     runtime: str(w && w.runtime, 30), language: str(w && w.language, 30), country: str(w && w.country, 40),
     moods: arr(w && w.moods, 4).map((x) => str(x, 20).toLowerCase()).filter((x) => MOODS.test(x)), with: arr(w && w.with, 4).map((x) => str(x, 10).toLowerCase()).filter((x) => /^(couple|friends|family|solo)$/.test(x)),
   })).filter((w) => w.title);
