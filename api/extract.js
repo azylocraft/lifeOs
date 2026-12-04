@@ -82,8 +82,18 @@ function watchUrl(url) {
   return id ? 'https://www.youtube.com/watch?v=' + id : '';
 }
 
-async function gemini(key, parts, video) {
-  const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+const MODELS = [process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash'];
+/* Gemini, and when it is busy or today's free reading is used up on one model, the next model */
+async function ask(key, parts, video, until) {
+  let r = { status: 502, error: 'Gemini could not read it.' };
+  for (const model of [...new Set(MODELS)]) {
+    if (Date.now() > until - (video ? 30000 : 15000)) break;
+    r = await gemini(key, parts, video, model, Math.min(video ? 90000 : 45000, until - Date.now())).catch((e) => ({ status: 504, error: String((e && e.message) || e) }));
+    if (!r.error || ![429, 500, 503, 504, 404].includes(r.status)) return r;
+  }
+  return r;
+}
+async function gemini(key, parts, video, model, ms) {
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
@@ -91,7 +101,7 @@ async function gemini(key, parts, video) {
       contents: [{ parts }],
       generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA, ...(video ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}) },
     }),
-    signal: AbortSignal.timeout(video ? 90000 : 45000),
+    signal: AbortSignal.timeout(Math.max(5000, ms)),
   });
   const out = await r.json().catch(() => ({}));
   if (!r.ok) return { status: r.status, error: (out.error && out.error.message) || 'Gemini could not read it.' };
@@ -142,6 +152,7 @@ module.exports = async (req, res) => {
   if (!Object.keys(apps).length) return res.status(400).json({ error: 'Send the apps.' });
   if (!url && !typed) return res.status(400).json({ error: 'Send a link or a note.' });
 
+  const started = Date.now();
   try {
     const parts = [{ text: PROMPT(apps) }];
     let video = false, pin = null, media = null;
@@ -164,7 +175,7 @@ module.exports = async (req, res) => {
       /* the pin's video itself: Gemini watches it and reads the words on screen (or the YouTube video it links to) */
       const tube = !pin.video && isYouTube(pin.source) && watchUrl(pin.source);
       if (tube) { parts.push({ text: 'The YouTube video the pin links to:' }); parts.push({ file_data: { file_uri: tube } }); video = true; }
-      const clip = !tube && pin.video && pin.seconds <= 900 ? await readUrl(pin.clip || pin.video, { accept: 'video/mp4', max: 18 * 1024 * 1024, want: /^video\/mp4/i, timeout: 20000 }).catch(() => null) : null;
+      const clip = !tube && pin.video && pin.seconds <= 900 ? await readUrl(pin.clip || pin.video, { accept: 'video/mp4', max: 13 * 1024 * 1024, want: /^video\/mp4/i, timeout: 20000 }).catch(() => null) : null;
       if (clip && !clip.cut) {
         parts.push({ text: 'The pin’s video (watch it, listen, and read the words on screen). If it is a cooking video, write out its recipe from what you see and hear even when nothing is written: every ingredient shown or said as it goes in (chicken, paneer, onion, spices…; the amount only when shown or said), and the steps in order as they happen.' });
         parts.push({ inline_data: { mime_type: 'video/mp4', data: clip.body.toString('base64') } });
@@ -188,17 +199,25 @@ module.exports = async (req, res) => {
       parts.push({ text: 'A note the person typed: ' + typed });
     }
 
-    let r = await gemini(key, parts, video);
-    /* a video Gemini can't watch (too long, private): try again from its title alone */
+    const until = started + 165000;
+    let r = await ask(key, parts, video, until);
+    /* a video Gemini can't watch (too long, too big, private): try again from its words and picture */
     if (r.error && video) {
+      console.log('extract: video not read', r.status, r.error);
       const still = parts.filter((p) => !p.file_data && !(p.inline_data && /^video\//.test(p.inline_data.mime_type)));
-      r = await gemini(key, still.length > 1 ? still : [parts[0], { text: `A YouTube video titled "${known}". ${typed}` }], false);
+      const pic = pin ? await picture(pin.poster || pin.image) : null;
+      if (pic) still.push({ text: 'The pin’s picture (read any text on it):' }, pic);
+      r = await ask(key, still.length > 1 ? still : [parts[0], { text: `A YouTube video titled "${known}". ${typed}` }], false, until);
     }
-    if (r.error) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up.' : r.error });
+    if (r.error) {
+      console.log('extract: failed', r.status, r.error);
+      return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up. Try again tomorrow.' : 'Gemini said: ' + String(r.error).slice(0, 160) });
+    }
     const got = clean(r.got || {}, apps);
     if (media) got.media = media;
     return res.status(200).json({ got });
-  } catch {
+  } catch (e) {
+    console.log('extract: crashed', e && e.message);
     return res.status(422).json({ error: 'That could not be read.' });
   }
 };
