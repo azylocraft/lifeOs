@@ -69,7 +69,11 @@ function hintOf(html, site) {
   const og = meta(html, ['og:type']).toLowerCase();
   const has = (...t) => types.some((x) => t.includes(x));
   if (has('Recipe')) return 'recipe';
-  if (has('Restaurant', 'FoodEstablishment', 'CafeOrCoffeeShop', 'Hotel', 'LodgingBusiness', 'TouristAttraction', 'Place', 'LocalBusiness', 'Landmark', 'Museum', 'Park', 'Beach')) return 'place';
+  if (has('CafeOrCoffeeShop', 'Bakery')) return 'cafe';
+  if (has('Restaurant', 'FoodEstablishment', 'FastFoodRestaurant', 'BarOrPub')) return 'restaurant';
+  if (has('ExercisePlan', 'ExerciseAction')) return 'workout';
+  if (has('Event', 'MusicEvent', 'ComedyEvent', 'Festival', 'TheaterEvent')) return 'event';
+  if (has('Hotel', 'LodgingBusiness', 'TouristAttraction', 'Place', 'LocalBusiness', 'Landmark', 'Museum', 'Park', 'Beach')) return 'place';
   if (has('Movie', 'TVSeries', 'TVSeason', 'TVEpisode') || /^video\.(movie|tv_show|episode)/.test(og)) return 'watch';
   if (has('Book') || og === 'book' || og === 'books.book') return 'read';
   if (has('Product') || og === 'product' || og === 'og:product') return 'buy';
@@ -132,7 +136,10 @@ module.exports = async (req, res) => {
     if (!page) return res.status(422).json({ error: 'That page could not be read.' });
     const { html } = page;
     const site = page.url.hostname.replace(/^(www|m|mobile)\./, '');
-    const title = meta(html, ['og:title', 'twitter:title']) || decode((html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1]);
+    let title = meta(html, ['og:title', 'twitter:title']) || decode((html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1]);
+    /* a reel's title is "Name on Instagram: "the caption"": keep the caption; a bare site name says nothing */
+    title = title.replace(/^.{0,80}? on (Instagram|Facebook|TikTok)\s*[:|]\s*/i, '').replace(/^["“'](.*)["”']$/s, '$1').trim();
+    if (/^(instagram|facebook|tiktok|youtube|login)$/i.test(title)) title = '';
     let image = meta(html, ['og:image:secure_url', 'og:image', 'twitter:image', 'twitter:image:src']);
     if (image) { try { image = new URL(image, page.url).href.replace(/^http:/, 'https:'); } catch { image = ''; } }
     return res.status(200).json({
