@@ -26,6 +26,14 @@ const SCHEMA = OBJ({
     name: S('the dish'), time: S('total time, e.g. "30 min", or empty'), serves: S('how many it serves, or empty'),
     ingredients: LIST(S('one ingredient with its amount, e.g. "200 g paneer"'), 'every ingredient'),
     steps: LIST(S('one short step'), 'the method, in order'),
+    cuisine: S('the cuisine, e.g. Indian, Italian, Chinese, Korean, Mexican, or empty'),
+    meal: S('breakfast, lunch, dinner, snack, dessert or drink'),
+    diet: LIST(S('vegetarian, vegan, high-protein, low-calorie, gluten-free, keto or dairy-free')),
+    calories: { type: 'NUMBER', description: 'rough calories per serving' },
+    protein: { type: 'NUMBER', description: 'rough grams of protein per serving' },
+    carbs: { type: 'NUMBER', description: 'rough grams of carbs per serving' },
+    fat: { type: 'NUMBER', description: 'rough grams of fat per serving' },
+    cost: { type: 'NUMBER', description: 'rough cost in Indian rupees of all the ingredients' },
   }, ['name', 'ingredients', 'steps'], 'only when there is a recipe'),
   places: LIST(OBJ({
     name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'),
@@ -36,10 +44,16 @@ const SCHEMA = OBJ({
   }, ['name']), 'every product recommended or shown by name'),
   works: LIST(OBJ({
     title: S('title'), by: S('author, director, artist or host, or empty'), year: S('year, or empty'),
-    kind: S('book, film, show, podcast, music, game or course'), where: S('where to read, watch or listen if said, or empty'),
+    kind: S('book, film, show, podcast, music, game or course'), where: S('where to read, watch or listen if said (Netflix, Prime Video…), or empty'),
+    genre: S('genre, e.g. thriller, comedy, self-help, romance, sci-fi, or empty'),
   }, ['title', 'kind']), 'books, films, shows, podcasts, music, games or courses recommended'),
   steps: OBJ({ name: S('what it is, e.g. "20-minute abs workout"'), list: LIST(S('one step, move or exercise with reps or time')) }, ['name', 'list'], 'a workout, routine, tutorial or how-to, step by step'),
   tips: LIST(S('one short useful tip'), 'other useful points, at most 6'),
+  event: OBJ({
+    name: S('the event'), date: S('its date as YYYY-MM-DD if said, else empty'), time: S('time if said, or empty'),
+    venue: S('venue, or empty'), city: S('city, or empty'), kind: S('festival, concert, exhibition, market, workshop, comedy, sports, party…'),
+  }, ['name'], 'only when it is about one event someone could go to'),
+  article: S('when it is a talk, an explainer, advice, news or an article: what it says, written out to read in 2 to 5 short paragraphs separated by blank lines; else empty'),
 }, ['title', 'summary', 'app', 'collection']);
 
 const PROMPT = (apps) => [
@@ -95,11 +109,19 @@ function clean(g, apps) {
   if (places.length) out.places = places;
   const products = arr(g.products, 20).map((p) => ({ name: str(p && p.name, 90), brand: str(p && p.brand, 40), price: str(p && p.price, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
   if (products.length) out.products = products;
-  const works = arr(g.works, 20).map((w) => ({ title: str(w && w.title, 90), by: str(w && w.by, 60), year: str(w && w.year, 8), kind: str(w && w.kind, 12).toLowerCase(), where: str(w && w.where, 60) })).filter((w) => w.title);
+  const works = arr(g.works, 20).map((w) => ({ title: str(w && w.title, 90), by: str(w && w.by, 60), year: str(w && w.year, 8), kind: str(w && w.kind, 12).toLowerCase(), where: str(w && w.where, 60), genre: str(w && w.genre, 30) })).filter((w) => w.title);
   if (works.length) out.works = works;
   if (g.steps && arr(g.steps.list, 30).length) out.steps = { name: str(g.steps.name, 80), list: arr(g.steps.list, 30).map((x) => str(x, 200)).filter(Boolean) };
   const tips = arr(g.tips, 6).map((x) => str(x, 200)).filter(Boolean);
   if (tips.length) out.tips = tips;
+  if (out.recipe) {
+    out.recipe.cuisine = str(g.recipe.cuisine, 30); out.recipe.meal = str(g.recipe.meal, 20).toLowerCase();
+    out.recipe.diet = arr(g.recipe.diet, 6).map((x) => str(x, 20).toLowerCase()).filter(Boolean);
+    for (const k of ['calories', 'protein', 'carbs', 'fat', 'cost']) { const n = Math.round(Number(g.recipe[k]) || 0); if (n > 0 && n < 100000) out.recipe[k] = n; }
+  }
+  if (g.event && g.event.name) out.event = { name: str(g.event.name, 90), date: /^d{4}-d{2}-d{2}$/.test(String(g.event.date)) ? g.event.date : '', time: str(g.event.time, 30), venue: str(g.event.venue, 80), city: str(g.event.city, 40), kind: str(g.event.kind, 30).toLowerCase() };
+  const article = String(g.article || '').trim().slice(0, 4000);
+  if (article.length > 80) out.article = article;
   return out;
 }
 

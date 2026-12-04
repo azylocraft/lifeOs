@@ -1,0 +1,118 @@
+/*
+ * POST /api/discover: "Find something new" for Logtra's Saved shelf. Ideas to try that are not saved yet:
+ * recipes for tonight (from the ingredients you have, a meal, a cuisine, a diet), events on in a city,
+ * restaurants and cafés in a city, films and shows out now, books and games people are talking about.
+ * Google Gemini answers, searching Google for what is current (events, films, places). Films, books and
+ * games get a picture from Wikipedia when it has one.
+ *
+ * Body: { kind: 'recipes'|'events'|'eats'|'cafes'|'watch'|'reads'|'play', city?, query?, meal?, cuisine?, diet?,
+ *         ingredients?: [], only?: bool (only these ingredients), eventKinds?: [], saved?: [titles already saved] }
+ * Reply: { list: [ { title, line, why, kind, city, area, date, venue, year, by, genre, where, url, image, recipe? } ] }
+ * Signed-in Logtra users only; the same GEMINI_API_KEY as the voice and the save reader.
+ */
+const { cors, signedIn } = require('./_page');
+
+const KINDS = ['recipes', 'events', 'eats', 'cafes', 'watch', 'reads', 'play'];
+const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
+
+function ask(b, today) {
+  const city = str(b.city, 60), q = str(b.query, 120), avoid = arr(b.saved, 40).map((x) => str(x, 60)).filter(Boolean);
+  const not = avoid.length ? `\nLeave out these, already saved: ${avoid.join('; ')}.` : '';
+  const shape = (fields) => `\nAnswer with only a JSON array (no other words) of objects with these keys: ${fields}. Use "" for anything unknown.`;
+  switch (b.kind) {
+    case 'recipes': {
+      const ing = arr(b.ingredients, 20).map((x) => str(x, 30)).filter(Boolean);
+      return `Suggest 6 home recipes${b.meal ? ' for ' + str(b.meal, 20) : ''}${b.cuisine ? ', ' + str(b.cuisine, 30) + ' cuisine' : ''}${b.diet ? ', ' + str(b.diet, 30) : ''}${q ? ', matching "' + q + '"' : ''}.`
+        + (ing.length ? ` They should use ${ing.join(', ')}${b.only ? ' and only basic pantry items besides (salt, oil, spices, water)' : ''}.` : '')
+        + ' Prefer ones popular with Indian home cooks when no cuisine is given. Quantities in metric or cups and spoons.'
+        + not + shape('title, line (one short line on why it is nice), recipe: {name, time, serves, cuisine, meal (breakfast|lunch|dinner|snack|dessert|drink), diet: [..], ingredients: ["200 g paneer", …], steps: ["…", …], calories (per serving, a number), protein (grams per serving, a number), cost (rough cost in rupees for all of it, a number)}');
+    }
+    case 'events':
+      return `Search for events happening in ${city || 'Chennai, India'} from ${today} over the next 30 days${arr(b.eventKinds, 8).length ? ' of these kinds: ' + arr(b.eventKinds, 8).map((x) => str(x, 20)).join(', ') : ''}${q ? ', about "' + q + '"' : ''}. List up to 10 real ones with dates.`
+        + not + shape('title, kind (festival, concert, exhibition, market, workshop, comedy, sports, theater, party…), date (YYYY-MM-DD), venue, area, city, why (a few words), url (a page about it, if found)');
+    case 'eats': case 'cafes':
+      return `Search for the ${b.kind === 'cafes' ? 'cafés and coffee shops' : 'restaurants'} people love most in ${city || 'Chennai, India'}${b.cuisine ? ', ' + str(b.cuisine, 30) + ' food' : ''}${q ? ', matching "' + q + '"' : ''}. List up to 10 real places that are open now.`
+        + not + shape('title (the place name), kind (e.g. South Indian restaurant, café, bakery), area, city, why (what to order or why it is loved, a few words)');
+    case 'watch':
+      return `Search for what to watch now (${today}): films in cinemas in ${city || 'India'}, and films and series trending on streaming this week${b.genre ? ', ' + str(b.genre, 30) : ''}${q ? ', matching "' + q + '"' : ''}. List up to 12, mixed.`
+        + not + shape('title, kind (film or show), year, genre, where (In cinemas, Netflix, Prime Video, JioHotstar…), by (director or creator), why (a few words)');
+    case 'reads':
+      return `Search for books people are loving and talking about now (${today})${b.genre ? ', ' + str(b.genre, 30) : ''}${q ? ', matching "' + q + '"' : ''}. List up to 12.`
+        + not + shape('title, by (author), year, genre, why (a few words)');
+    case 'play':
+      return `Search for games people are playing and loving now (${today}), on phone, PC and consoles${q ? ', matching "' + q + '"' : ''}. List up to 12.`
+        + not + shape('title, by (studio), year, genre, where (platforms), why (a few words)');
+    default: return '';
+  }
+}
+
+/* a picture for a film, a book or a game, from Wikipedia */
+async function wikiPic(title, kind) {
+  const tries = kind === 'watch' ? [title + ' (film)', title + ' (TV series)', title] : kind === 'reads' ? [title + ' (novel)', title + ' (book)', title] : [title + ' (video game)', title];
+  for (const t of tries) {
+    try {
+      const r = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(t.replace(/ /g, '_')), { headers: { 'user-agent': 'Logtra/1.0 (+https://logtra.vercel.app)' }, signal: AbortSignal.timeout(3500) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j.type === 'disambiguation') continue;
+      const src = (j.thumbnail && j.thumbnail.source) || '';
+      if (src) return src.replace(/\/\d+px-/, '/400px-');
+    } catch { /* none */ }
+  }
+  return '';
+}
+
+module.exports = async (req, res) => {
+  if (cors(req, res)) return;
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(503).json({ error: 'Finding new things is not set up yet.' });
+  if (!(await signedIn(req))) return res.status(401).json({ error: 'Sign in first.' });
+  const b = req.body || {};
+  if (!KINDS.includes(b.kind)) return res.status(400).json({ error: 'Which kind?' });
+  const today = new Date().toISOString().slice(0, 10);
+  const search = b.kind !== 'recipes';
+  try {
+    const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: ask(b, today) + '\nOnly real things; never invent places, events or titles.' }] }],
+        ...(search ? { tools: [{ google_search: {} }] } : {}),
+        generationConfig: { temperature: 0.5 },
+      }),
+      signal: AbortSignal.timeout(50000),
+    });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free limit is used up.' : (out.error && out.error.message) || 'Could not find any right now.' });
+    const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
+    const a = text.indexOf('['), z = text.lastIndexOf(']');
+    let raw = [];
+    try { raw = JSON.parse(text.slice(a, z + 1)); } catch { raw = []; }
+    const list = arr(raw, 12).map((x) => {
+      const o = {
+        title: str(x && x.title, 90), line: str(x && x.line, 140), why: str(x && x.why, 140), kind: str(x && x.kind, 40), city: str(x && x.city, 40), area: str(x && x.area, 60),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(x && x.date)) ? x.date : '', venue: str(x && x.venue, 80), year: str(x && x.year, 8), by: str(x && x.by, 60),
+        genre: str(x && x.genre, 40), where: str(x && x.where, 60), url: /^https:\/\//.test(String(x && x.url)) ? str(x.url, 400) : '', image: '',
+      };
+      const rc = x && x.recipe;
+      if (b.kind === 'recipes' && rc && Array.isArray(rc.ingredients) && rc.ingredients.length) {
+        o.recipe = {
+          name: str(rc.name || o.title, 80), time: str(rc.time, 30), serves: str(rc.serves, 20), cuisine: str(rc.cuisine, 30), meal: str(rc.meal, 20).toLowerCase(),
+          diet: arr(rc.diet, 6).map((d) => str(d, 20).toLowerCase()), ingredients: arr(rc.ingredients, 40).map((i) => str(i, 90)).filter(Boolean), steps: arr(rc.steps, 25).map((s) => str(s, 300)).filter(Boolean),
+          calories: Number(rc.calories) || 0, protein: Number(rc.protein) || 0, cost: Number(rc.cost) || 0,
+        };
+      }
+      return o;
+    }).filter((o) => o.title);
+    if (['watch', 'reads', 'play'].includes(b.kind)) {
+      const pics = await Promise.all(list.map((o) => wikiPic(o.title, b.kind)));
+      pics.forEach((p, i) => { list[i].image = p; });
+    }
+    return res.status(200).json({ list });
+  } catch {
+    return res.status(502).json({ error: 'Could not find any right now.' });
+  }
+};
+module.exports.config = { maxDuration: 60 };
