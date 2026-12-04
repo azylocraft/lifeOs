@@ -33,7 +33,9 @@ function listIn(text) {
 }
 /* a searched answer written in prose, put into the list's shape by Gemini (no search this time, a fixed answer shape) */
 const ITEM = { type: 'OBJECT', properties: Object.fromEntries(['title', 'line', 'why', 'kind', 'date', 'time', 'venue', 'area', 'city', 'country', 'price', 'url', 'year', 'by', 'genre', 'where'].map((k) => [k, { type: 'STRING' }]).concat([['tags', { type: 'ARRAY', items: { type: 'STRING' } }]])), required: ['title'] };
+let shapeErr = '';
 async function shapeList(key, model, notes, asked, ms) {
+  shapeErr = '';
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
@@ -42,10 +44,10 @@ async function shapeList(key, model, notes, asked, ms) {
     }),
     signal: AbortSignal.timeout(Math.max(5000, ms)),
   });
-  if (!r.ok) return [];
+  if (!r.ok) { const e = await r.json().catch(() => ({})); shapeErr = r.status + ' ' + String((e.error && e.error.message) || '').slice(0, 80); return []; }
   const out = await r.json().catch(() => ({}));
   const t = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
-  try { const v = JSON.parse(t); return Array.isArray(v) ? v : []; } catch { return []; }
+  try { const v = JSON.parse(t); if (!Array.isArray(v)) shapeErr = 'not a list'; return Array.isArray(v) ? v : []; } catch { shapeErr = 'unreadable: ' + t.slice(0, 60); return []; }
 }
 /* the days a "when" means, from today (YYYY-MM-DD) */
 function range(when, today) {
@@ -139,20 +141,21 @@ module.exports = async (req, res) => {
     const prompt = ask(b, today) + '\nOnly real things; never invent places, events or titles.';
     const started = Date.now();
     const models = [...new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'])];
-    const tries = [...(search ? models.map((m) => [m, true]) : []), ...models.map((m) => [m, false])];
+    /* one searched try (searches are slow and often refused for "what's on"), then from what Gemini knows, model after model */
+    const tries = [...(search ? [[models[0], true]] : []), ...models.map((m) => [m, false])];
     let raw = [], last = { status: 502, error: 'Could not find any right now.' };
     for (const [model, withSearch] of tries) {
-      const left = 48000 - (Date.now() - started);
-      if (left < 8000) break;
+      const left = 50000 - (Date.now() - started);
+      if (left < 7000) break;
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt + (withSearch ? '' : '\nAnswer from what you know (no search is available now).') }] }],
+          contents: [{ parts: [{ text: prompt + (withSearch ? '\nUse Google Search.' : '\nSearch is not available now: answer from what you know. For events, list well-known recurring ones and ones already announced for those dates in that place; never invent.') }] }],
           ...(withSearch ? { tools: [{ google_search: {} }] } : {}),
           generationConfig: { temperature: 0.5 },
         }),
-        signal: AbortSignal.timeout(Math.min(left - 2000, withSearch ? 30000 : 25000)),
+        signal: AbortSignal.timeout(Math.min(left - 2000, withSearch ? 22000 : 16000)),
       }).catch((e) => ({ ok: false, status: 504, json: async () => ({ error: { message: String((e && e.message) || e) } }) }));
       const out = await r.json().catch(() => ({}));
       if (!r.ok) { last = { status: r.status, error: safeError(out.error && out.error.message) || 'Could not find any right now.' }; console.log('discover:', model, withSearch, r.status, last.error); continue; }
@@ -160,11 +163,14 @@ module.exports = async (req, res) => {
       raw = listIn(text);
       if (Array.isArray(raw) && raw.length) break;
       /* a searched answer written as prose, with no list in it: a second, plain step puts it into the list's shape */
-      if (text.trim().length > 80 && Date.now() - started < 46000) {
-        raw = await shapeList(key, model, text, prompt, Math.min(18000, 54000 - (Date.now() - started))).catch(() => []);
+      if (text.trim().length > 80 && Date.now() - started < 38000) {
+        raw = await shapeList(key, model, text, prompt, Math.min(10000, 50000 - (Date.now() - started))).catch((e) => { shapeErr = String((e && e.message) || e).slice(0, 80); return []; });
         if (raw.length) break;
       }
-      last = { status: 502, error: text.trim() ? 'Gemini found nothing that fits.' : 'Gemini sent an empty answer.' };
+      /* what it said, short, so the reason can be seen on the page */
+      const said = text.replace(/\s+/g, ' ').trim().slice(0, 100);
+      const why = out.candidates && out.candidates[0] && out.candidates[0].finishReason;
+      last = { status: 502, error: said ? `Gemini found nothing that fits (${model}${withSearch ? ' + search' : ''}). It said: “${said}”${shapeErr ? ' [list step: ' + shapeErr + ']' : ''}` : `Gemini sent an empty answer (${model}${withSearch ? ' + search' : ''}${why ? ', ' + why : ''}).` };
       console.log('discover: no list from', model, withSearch, JSON.stringify(text.slice(0, 300)));
     }
     if (!Array.isArray(raw) || !raw.length) return res.status(last.status === 429 ? 429 : 502).json({ error: last.status === 429 ? 'Today’s free limit is used up. Try again tomorrow.' : last.error });
