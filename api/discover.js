@@ -13,6 +13,24 @@
 const { placePic, geminiKey, safeError, cors, signedIn } = require('./_page');
 
 const KINDS = ['recipes', 'events', 'activities', 'eats', 'cafes', 'watch', 'reads', 'play'];
+/* the JSON list in an answer: in a ```json block, or the first "[{" … "]" that reads (a searched answer also carries
+   citation marks like [1] and [2, 3], which are not the list); objects one by one when the list as a whole won't read */
+function listIn(text) {
+  const tries = [];
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) tries.push(fence[1]);
+  const start = text.search(/\[\s*\{/), end = text.lastIndexOf(']');
+  if (start >= 0 && end > start) tries.push(text.slice(start, end + 1));
+  for (const t of tries) {
+    /* citation marks outside strings ([1], [2, 3]) and trailing commas */
+    const clean = t.replace(/\[\d+(?:,\s*\d+)*\](?![^"]*"(?:[^"]*"[^"]*")*[^"]*$)/g, '').replace(/,\s*([\]}])/g, '$1');
+    for (const c of [t, clean]) { try { const v = JSON.parse(c); if (Array.isArray(v)) return v; } catch { /* next */ } }
+  }
+  /* last: every {...} that reads on its own */
+  const out = [];
+  for (const m of text.matchAll(/\{[^{}]*\}/g)) { try { const o = JSON.parse(m[0]); if (o && o.title) out.push(o); } catch { /* skip */ } }
+  return out;
+}
 /* the days a "when" means, from today (YYYY-MM-DD) */
 function range(when, today) {
   const d = new Date(today + 'T00:00:00Z'), day = (n) => new Date(d.getTime() + n * 86400000).toISOString().slice(0, 10);
@@ -49,14 +67,14 @@ function ask(b, today) {
         ? `Search for the biggest events coming up ${said} (${from} to ${to}) that people from ${where} would travel for: major concerts and tours, big festivals, sports finals and tournaments, expos and fan events, in ${where}, elsewhere in that country and abroad`
         : `Search for events happening in ${where} ${said} (${from} to ${to})`)
         + `${kinds.length ? ' of these kinds: ' + kinds.join(', ') : ''}${q ? ', about "' + q + '"' : ''}. Look at event and ticket sites for that city. List up to 12 real ones with their dates, most popular first.`
-        + not + shape('title, kind (concert, comedy, festival, theatre, sports, exhibition, market, workshop, nightlife, kids, party…), date (YYYY-MM-DD, the first day), time (e.g. "7 pm"), venue, area, city, country, price (e.g. "₹499 onwards", "Free"), why (a few words), url (its page or ticket page, if found)');
+        + not + shape('title, kind (concert, comedy, festival, theatre, sports, exhibition, market, workshop, nightlife, kids, party…), date (YYYY-MM-DD, the first day), time (e.g. "7 pm"), venue, area, city, country, price (e.g. "From ₹499", "Free"), tags (up to 3 short labels such as "Kids friendly", "Outdoor", "Sold fast"), why (a few words), url (its page or ticket page, if found)');
     }
     case 'activities': {
       const kinds = arr(b.eventKinds, 8).map((x) => str(x, 24)).filter(Boolean);
       const where = city || 'Chennai, India';
       const [from, to, said] = range(str(b.when, 10), today);
       return `Search for things to do and activities in ${where} that are open or running ${said} (${from} to ${to})${kinds.length ? ', of these kinds: ' + kinds.join(', ') : ' (workshops and classes, adventure, outdoors, tours and walks, games and arcades, wellness, water sports, art and craft, food experiences, kids, volunteering)'}${q ? ', about "' + q + '"' : ''}. Bookable experiences and always-on places both count. List up to 12 real ones, most loved first.`
-        + not + shape('title, kind (workshop, class, adventure, outdoors, tour, games, wellness, water sports, art, food experience, kids, volunteering…), time (when it runs, e.g. "Sat–Sun 6 am", "daily 10 am–8 pm"), date (YYYY-MM-DD if it is on one day, else ""), venue, area, city, country, price (e.g. "₹1,200 per person", "Free"), why (a few words), url (its page or booking page, if found)');
+        + not + shape('title, kind (workshop, class, adventure, outdoors, tour, games, wellness, water sports, art, food experience, kids, volunteering…), time (when it runs, e.g. "Sat–Sun 6 am", "daily 10 am–8 pm"), date (YYYY-MM-DD if it is on one day, else ""), venue, area, city, country, price (e.g. "From ₹999", "Free"), tags (up to 3 short labels such as "Kids friendly", "All 7 days", "Beginner friendly", "Indoor"), why (a few words), url (its page or booking page, if found)');
     }
     case 'eats': case 'cafes':
       return `Search for the ${b.kind === 'cafes' ? 'cafés and coffee shops' : 'restaurants'} people love most in ${city || 'Chennai, India'}${b.cuisine ? ', ' + str(b.cuisine, 30) + ' food' : ''}${q ? ', matching "' + q + '"' : ''}. List up to 10 real places that are open now.`
@@ -123,8 +141,7 @@ module.exports = async (req, res) => {
       const out = await r.json().catch(() => ({}));
       if (!r.ok) { last = { status: r.status, error: safeError(out.error && out.error.message) || 'Could not find any right now.' }; console.log('discover:', model, withSearch, r.status, last.error); continue; }
       const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
-      const a = text.indexOf('['), z = text.lastIndexOf(']');
-      try { raw = JSON.parse(text.slice(a, z + 1)); } catch { raw = []; }
+      raw = listIn(text);
       if (Array.isArray(raw) && raw.length) break;
       last = { status: 502, error: 'Gemini found nothing that fits.' };
     }
@@ -133,7 +150,7 @@ module.exports = async (req, res) => {
       const o = {
         title: str(x && x.title, 90), line: str(x && x.line, 140), why: str(x && x.why, 140), kind: str(x && x.kind, 40), city: str(x && x.city, 40), area: str(x && x.area, 60),
         date: /^\d{4}-\d{2}-\d{2}$/.test(String(x && x.date)) ? x.date : '', venue: str(x && x.venue, 80), year: str(x && x.year, 8), by: str(x && x.by, 60),
-        genre: str(x && x.genre, 40), where: str(x && x.where, 60), time: str(x && x.time, 40), price: str(x && x.price, 40), country: str(x && x.country, 40), url: /^https:\/\//.test(String(x && x.url)) ? str(x.url, 400) : '', image: '',
+        genre: str(x && x.genre, 40), where: str(x && x.where, 60), time: str(x && x.time, 40), price: str(x && x.price, 40), country: str(x && x.country, 40), tags: arr(x && x.tags, 3).map((t) => str(t, 24)).filter(Boolean), url: /^https:\/\//.test(String(x && x.url)) ? str(x.url, 400) : '', image: '',
       };
       const rc = x && x.recipe;
       if (b.kind === 'recipes' && rc && Array.isArray(rc.ingredients) && rc.ingredients.length) {
