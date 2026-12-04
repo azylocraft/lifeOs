@@ -8,9 +8,12 @@
  * YouTube links are asked of YouTube's own oEmbed instead (its pages put their tags past the
  * first 800 KB). What is inside a save (a recipe's steps, a video's places) is /api/extract's job.
  *
- * Body: { url }   Reply: { title, image, site, description, hint } or { error }
+ * Pinterest pins are asked of Pinterest's public pin feed (its pages are built by scripts): they also
+ * bring the pin's video and the page the pin links to (video, source).
+ *
+ * Body: { url }   Reply: { title, image, site, description, hint, video?, source? } or { error }
  */
-const { cors, signedIn, meta, decode, readPage, isYouTube } = require('./_page');
+const { cors, signedIn, meta, decode, readPage, isYouTube, isPinterest, readPin } = require('./_page');
 
 /* the page's own schema.org type says what it is */
 function hintOf(html, site) {
@@ -44,6 +47,16 @@ module.exports = async (req, res) => {
       if (o.ok) {
         const v = await o.json();
         return res.status(200).json({ title: String(v.title || '').slice(0, 160), image: String(v.thumbnail_url || '').replace(/^http:/, 'https:').slice(0, 1000), site: 'YouTube', description: v.author_name ? 'by ' + String(v.author_name).slice(0, 80) : '', hint: '' });
+      }
+    }
+    /* a pin: Pinterest's own feed has its picture, its video and the recipe page it links to */
+    if (isPinterest(url)) {
+      const pin = await readPin(url).catch(() => null);
+      if (pin) {
+        return res.status(200).json({
+          title: (pin.title || pin.description.split(/[.!\n]/)[0]).slice(0, 160), image: pin.poster || pin.image, site: 'Pinterest',
+          description: pin.description.slice(0, 300), hint: pin.recipe ? 'recipe' : '', video: pin.video, source: pin.source,
+        });
       }
     }
     const page = await readPage(url);

@@ -10,9 +10,11 @@
  *
  * Only signed-in Logtra users may call it; pages are read with api/_page.js's guards.
  * Body: { url?, text?, title?, apps: { places: ['Places to visit', …], … } }
- * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips? } } or { error }
+ * A Pinterest pin is read from Pinterest's pin feed: its words, its ingredients, the page it links to
+ * (a recipe blog's full method) and its video itself when it is short enough to send (got.media).
+ * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips?, media? } } or { error }
  */
-const { cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube } = require('./_page');
+const { cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
 
 const S = (description) => ({ type: 'STRING', description });
 const LIST = (items, description) => ({ type: 'ARRAY', items, description });
@@ -119,7 +121,7 @@ function clean(g, apps) {
     out.recipe.diet = arr(g.recipe.diet, 6).map((x) => str(x, 20).toLowerCase()).filter(Boolean);
     for (const k of ['calories', 'protein', 'carbs', 'fat', 'cost']) { const n = Math.round(Number(g.recipe[k]) || 0); if (n > 0 && n < 100000) out.recipe[k] = n; }
   }
-  if (g.event && g.event.name) out.event = { name: str(g.event.name, 90), date: /^d{4}-d{2}-d{2}$/.test(String(g.event.date)) ? g.event.date : '', time: str(g.event.time, 30), venue: str(g.event.venue, 80), city: str(g.event.city, 40), kind: str(g.event.kind, 30).toLowerCase() };
+  if (g.event && g.event.name) out.event = { name: str(g.event.name, 90), date: /^\d{4}-\d{2}-\d{2}$/.test(String(g.event.date)) ? g.event.date : '', time: str(g.event.time, 30), venue: str(g.event.venue, 80), city: str(g.event.city, 40), kind: str(g.event.kind, 30).toLowerCase() };
   const article = String(g.article || '').trim().slice(0, 4000);
   if (article.length > 80) out.article = article;
   return out;
@@ -141,12 +143,35 @@ module.exports = async (req, res) => {
 
   try {
     const parts = [{ text: PROMPT(apps) }];
-    let video = false;
+    let video = false, pin = null, media = null;
     if (url && isYouTube(url) && watchUrl(url)) {
       /* Gemini watches a public YouTube video itself */
       parts.push({ text: `A YouTube video${known ? ' titled "' + known + '"' : ''}.${typed ? ' The person also wrote: ' + typed : ''}` });
       parts.push({ file_data: { file_uri: watchUrl(url) } });
       video = true;
+    } else if (url && isPinterest(url) && (pin = await readPin(url).catch(() => null))) {
+      let words = [
+        'A Pinterest pin' + (pin.site ? ' from ' + pin.site : '') + ': ' + (pin.title || known),
+        'Pin description: ' + pin.description,
+        pin.ingredients.length ? 'Ingredients listed on the pin: ' + pin.ingredients.join('; ') : '',
+      ].filter(Boolean).join('\n');
+      /* the page the pin links to (often a recipe blog) has the whole method */
+      const page = pin.source && !isYouTube(pin.source) ? await readPage(pin.source).catch(() => null) : null;
+      if (page) words += '\nThe page the pin links to (' + page.url.href + '):\nPage words: ' + pageText(page.html, 14000);
+      parts.push({ text: `Saved link: ${url}\n${typed ? 'The person wrote: ' + typed + '\n' : ''}${words}` });
+      /* the pin's video itself: Gemini watches it and reads the words on screen (or the YouTube video it links to) */
+      const tube = !pin.video && isYouTube(pin.source) && watchUrl(pin.source);
+      if (tube) { parts.push({ text: 'The YouTube video the pin links to:' }); parts.push({ file_data: { file_uri: tube } }); video = true; }
+      const clip = !tube && pin.video && pin.seconds <= 600 ? await readUrl(pin.video, { accept: 'video/mp4', max: 14 * 1024 * 1024, want: /^video\/mp4/i, timeout: 15000 }).catch(() => null) : null;
+      if (clip && !clip.cut) {
+        parts.push({ text: 'The pin’s video (watch it, listen, and read the words on screen):' });
+        parts.push({ inline_data: { mime_type: 'video/mp4', data: clip.body.toString('base64') } });
+        video = true;
+      } else if (!tube) {
+        const pic = await picture(pin.poster || pin.image);
+        if (pic) { parts.push({ text: 'The pin’s picture (read any text on it):' }); parts.push(pic); }
+      }
+      media = { image: pin.poster || pin.image, video: pin.video, source: pin.source };
     } else if (url) {
       const page = await readPage(url).catch(() => null);
       const words = page ? [
@@ -163,9 +188,14 @@ module.exports = async (req, res) => {
 
     let r = await gemini(key, parts, video);
     /* a video Gemini can't watch (too long, private): try again from its title alone */
-    if (r.error && video) r = await gemini(key, [parts[0], { text: `A YouTube video titled "${known}". ${typed}` }], false);
+    if (r.error && video) {
+      const still = parts.filter((p) => !p.file_data && !(p.inline_data && /^video\//.test(p.inline_data.mime_type)));
+      r = await gemini(key, still.length > 1 ? still : [parts[0], { text: `A YouTube video titled "${known}". ${typed}` }], false);
+    }
     if (r.error) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up.' : r.error });
-    return res.status(200).json({ got: clean(r.got || {}, apps) });
+    const got = clean(r.got || {}, apps);
+    if (media) got.media = media;
+    return res.status(200).json({ got });
   } catch {
     return res.status(422).json({ error: 'That could not be read.' });
   }

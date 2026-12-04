@@ -111,4 +111,58 @@ async function readPage(start) {
 
 const isYouTube = (url) => /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(url);
 
-module.exports = { signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube };
+/* ---------- Pinterest: a pin's own data from Pinterest's public pin widget feed ---------- */
+const isPinterest = (url) => /^https?:\/\/([a-z]{2,3}\.)?(www\.)?(pinterest\.[a-z.]+|pin\.it)\//i.test(url);
+/* the pin's number, following pin.it's short-link redirects */
+async function pinId(start) {
+  let url = start;
+  for (let hop = 0; hop < 5; hop++) {
+    const m = url.match(/pinterest\.[a-z.]+\/pin\/(?:[^/?#]*--)?(\d{6,})/i);
+    if (m) return m[1];
+    const safe = await safeUrl(url);
+    if (!safe) return null;
+    const r = await fetch(safe, { redirect: 'manual', headers: { 'user-agent': UA }, signal: AbortSignal.timeout(6000) });
+    const loc = r.headers.get('location');
+    if (!loc) return null;
+    url = new URL(loc, safe).href;
+  }
+  return null;
+}
+/* the first mp4 anywhere in a pin (a video pin, or an idea pin's pages); 720p first */
+function mp4Of(o, depth = 0) {
+  if (!o || typeof o !== 'object' || depth > 8) return null;
+  if (o.video_list && typeof o.video_list === 'object') {
+    const l = o.video_list, v = l.V_720P || l.V_EXP7 || l.V_EXP6 || Object.values(l).find((x) => x && /\.mp4(\?|$)/.test(String(x.url)));
+    if (v && /\.mp4(\?|$)/.test(String(v.url))) return { url: String(v.url), poster: String(v.thumbnail || ''), seconds: Math.round((Number(v.duration) || 0) / 1000) };
+  }
+  for (const k of Object.keys(o)) { const f = mp4Of(o[k], depth + 1); if (f) return f; }
+  return null;
+}
+/* { id, title, description, image, video, poster, seconds, source, site, ingredients } or null */
+async function readPin(url) {
+  const id = await pinId(url);
+  if (!id) return null;
+  const r = await fetch('https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=' + id, { headers: { 'user-agent': UA, accept: 'application/json' }, signal: AbortSignal.timeout(7000) });
+  if (!r.ok) return null;
+  const p = (((await r.json().catch(() => ({}))).data) || [])[0];
+  if (!p || p.error) return null;
+  const rich = p.rich_metadata || {}, imgs = p.images || {};
+  const img = imgs['564x'] || imgs.orig || Object.values(imgs)[0] || {};
+  const v = mp4Of(p);
+  const ingredients = [];
+  for (const c of ((rich.recipe || {}).categorized_ingredients || [])) for (const i of (c.ingredients || [])) if (i && i.name) ingredients.push([i.amt, i.name].filter(Boolean).join(' '));
+  const source = decode(rich.url || p.link || '');
+  return {
+    id,
+    title: decode(rich.title || p.grid_title || p.title || '').slice(0, 160),
+    description: decode(p.description || rich.description || '').slice(0, 1500),
+    image: String(img.url || '').replace(/^http:/, 'https:'),
+    video: v ? v.url : '', poster: v ? v.poster : '', seconds: v ? v.seconds : 0,
+    source: /^https?:\/\//.test(source) && !isPinterest(source) ? source : '',
+    site: decode(rich.site_name || '').slice(0, 60),
+    recipe: !!rich.recipe,
+    ingredients: ingredients.slice(0, 40),
+  };
+}
+
+module.exports = { signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
