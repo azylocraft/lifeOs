@@ -49,7 +49,16 @@ const SCHEMA = OBJ({
     title: S('title'), by: S('author, director, artist or host, or empty'), year: S('year, or empty'),
     kind: S('book, film, show, podcast, music, game or course'), where: S('where to read, watch or listen if said (Netflix, Prime Video…), or empty'),
     genre: S('genre, e.g. thriller, comedy, self-help, romance, sci-fi, or empty'),
-  }, ['title', 'kind']), 'books, films, shows, podcasts, music, games or courses recommended'),
+    plot: S('the story in one line (a logline), or empty'),
+    synopsis: S('what it is about in 3 to 5 sentences, no big spoilers, or empty'),
+    cast: LIST(S('one lead actor or voice'), 'the main cast, at most 6'),
+    crew: LIST(S('one person with their job, e.g. "Music: A. R. Rahman", "Cinematography: …", "Writer: …", "Editor: …", "Producer: …"'), 'the key crew, at most 8'),
+    runtime: S('e.g. "2h 10m", "16 episodes", "320 pages", or empty'),
+    language: S('the original language, or empty'),
+    country: S('the country it is from, or empty'),
+    moods: LIST(S('one of: romance, action, comedy, drama, thriller, horror, mystery, sci-fi, fantasy, slice of life, feel-good, motivation, art film, family, coming of age, documentary, animation, musical, crime, war, sports'), 'what it feels like, 1 to 4'),
+    with: LIST(S('one of: couple, friends, family, solo'), 'who it is good to watch, read or play with'),
+  }, ['title', 'kind']), 'books, films, shows, podcasts, music, games or courses recommended; each one on its own, even when one video names many'),
   steps: OBJ({ name: S('what it is, e.g. "20-minute abs workout"'), list: LIST(S('one step, move or exercise with reps or time')) }, ['name', 'list'], 'a workout, routine, tutorial or how-to, step by step'),
   tips: LIST(S('one short useful tip'), 'other useful points, at most 6'),
   event: OBJ({
@@ -76,6 +85,7 @@ const PROMPT = (apps) => [
   'Pull out what THE SAVE ITSELF is about. When it is about one place, one dish or one product (one hotel, one café), give just that one; a page it links to only fills in that one’s details (its name, area, what is good). List several only when the save itself is a list ("10 cafés in Goa", a haul). Never copy a linked page’s other places, products or recipes into the answer’s own sections: the linked page as a whole goes in "blog" (its title, what it covers, every place it lists, its tips).',
   'A cooking video counts as a recipe even with only hashtags under it: what is seen going into the pan is in the content.',
   'For a note the person typed, you may add well-known facts (a book’s author, a film’s year, the city a famous place is in).',
+  'For every film, show, book or game named (on a poster, in a video, in the words), fill in what is well known about it: director or author, year, main cast, key crew, a one-line plot, a short synopsis, runtime, language, country, its moods, and who it suits (couple, friends, family, solo). Only facts you are sure of for that exact title; leave a field empty rather than guess.',
   'Leave out sections that do not apply. Write in plain English (translate Tamil or Hindi).',
   'Then choose the app and the collection it belongs in from this list (app key: collections):',
   ...Object.entries(apps).map(([k, subs]) => `${k}: ${subs.join(' | ')}`),
@@ -121,6 +131,25 @@ async function gemini(key, parts, video, model, ms) {
   try { return { got: JSON.parse(text) }; } catch { return { status: 502, error: 'Gemini’s answer could not be read.' }; }
 }
 
+/* a poster or cover from Wikipedia: "Title (2006 film)", "Title (film)", "Title (TV series)", … */
+async function wikiPic(title, kind, year) {
+  const k = String(kind || '');
+  const tries = k === 'film' ? [`${title} (${year} film)`, title + ' (film)', title] : k === 'show' ? [title + ' (TV series)', `${title} (${year} TV series)`, title]
+    : k === 'book' ? [title + ' (novel)', title + ' (book)', title] : k === 'game' ? [title + ' (video game)', title] : [title];
+  for (const t of tries) {
+    if (t.includes('( ')) continue; /* "(2006 film)" with no year known */
+    try {
+      const r = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(t.replace(/ /g, '_')), { headers: { 'user-agent': 'Logtra/1.0 (+https://logtra.vercel.app)' }, signal: AbortSignal.timeout(3500) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j.type === 'disambiguation') continue;
+      const src = (j.thumbnail && j.thumbnail.source) || '';
+      if (src) return src.replace(/\/\d+px-/, '/400px-');
+    } catch { /* none */ }
+  }
+  return '';
+}
+
 /* keep the answer small and plain, whatever came back */
 const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
@@ -134,7 +163,13 @@ function clean(g, apps, linked) {
   if (places.length) out.places = places;
   const products = arr(g.products, 20).map((p) => ({ name: str(p && p.name, 90), brand: str(p && p.brand, 40), price: str(p && p.price, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
   if (products.length) out.products = products;
-  const works = arr(g.works, 20).map((w) => ({ title: str(w && w.title, 90), by: str(w && w.by, 60), year: str(w && w.year, 8), kind: str(w && w.kind, 12).toLowerCase(), where: str(w && w.where, 60), genre: str(w && w.genre, 30) })).filter((w) => w.title);
+  const MOODS = /^(romance|action|comedy|drama|thriller|horror|mystery|sci-fi|fantasy|slice of life|feel-good|motivation|art film|family|coming of age|documentary|animation|musical|crime|war|sports)$/;
+  const works = arr(g.works, 20).map((w) => ({
+    title: str(w && w.title, 90), by: str(w && w.by, 60), year: str(w && w.year, 8), kind: str(w && w.kind, 12).toLowerCase(), where: str(w && w.where, 60), genre: str(w && w.genre, 30),
+    plot: str(w && w.plot, 200), synopsis: str(w && w.synopsis, 900), cast: arr(w && w.cast, 6).map((x) => str(x, 50)).filter(Boolean), crew: arr(w && w.crew, 8).map((x) => str(x, 70)).filter(Boolean),
+    runtime: str(w && w.runtime, 30), language: str(w && w.language, 30), country: str(w && w.country, 40),
+    moods: arr(w && w.moods, 4).map((x) => str(x, 20).toLowerCase()).filter((x) => MOODS.test(x)), with: arr(w && w.with, 4).map((x) => str(x, 10).toLowerCase()).filter((x) => /^(couple|friends|family|solo)$/.test(x)),
+  })).filter((w) => w.title);
   if (works.length) out.works = works;
   if (g.steps && arr(g.steps.list, 30).length) out.steps = { name: str(g.steps.name, 80), list: arr(g.steps.list, 30).map((x) => str(x, 200)).filter(Boolean) };
   const tips = arr(g.tips, 6).map((x) => str(x, 200)).filter(Boolean);
@@ -234,6 +269,8 @@ module.exports = async (req, res) => {
     }
     const got = clean(r.got || {}, apps, linked && linked.url.href);
     if (media) got.media = media;
+    /* a poster for each film, show, book or game, from Wikipedia */
+    if (got.works) await Promise.all(got.works.slice(0, 10).map(async (w) => { const pic = await wikiPic(w.title, w.kind, w.year).catch(() => ''); if (pic) w.image = pic; }));
     /* pictures from the linked post: its cover, each place it lists, and the save's own place */
     if (linked) {
       const named = (list) => pagePictures(linked.html, linked.url, list.map((p) => p.name));
