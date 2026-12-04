@@ -1,0 +1,152 @@
+/*
+ * POST /api/extract: what is INSIDE a save, so it can be acted on later (the way Albo does it).
+ * A reel's recipe with its ingredients and steps, every café a "coffee in Paris" TikTok names,
+ * the products in a haul, the books or films someone recommends, a workout's moves.
+ *
+ * Google Gemini reads what there is to read: a YouTube video itself; for Instagram, TikTok and
+ * other pages, the caption or page words and the cover picture (its text often names the place);
+ * for a note the person typed, just the words. It is told never to invent what is not there.
+ * It also says which of Logtra's nine apps and which collection the save belongs in.
+ *
+ * Only signed-in Logtra users may call it; pages are read with api/_page.js's guards.
+ * Body: { url?, text?, title?, apps: { places: ['Places to visit', …], … } }
+ * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips? } } or { error }
+ */
+const { cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube } = require('./_page');
+
+const S = (description) => ({ type: 'STRING', description });
+const LIST = (items, description) => ({ type: 'ARRAY', items, description });
+const OBJ = (properties, required, description) => ({ type: 'OBJECT', properties, ...(required ? { required } : {}), ...(description ? { description } : {}) });
+const SCHEMA = OBJ({
+  title: S('a short name for the save, at most 60 characters: the dish, the place, the product, the book, or what the video is about'),
+  summary: S('one short sentence: what this is and why someone saved it'),
+  app: S('one of the app keys given'),
+  collection: S('one of that app’s collections, exactly as written'),
+  recipe: OBJ({
+    name: S('the dish'), time: S('total time, e.g. "30 min", or empty'), serves: S('how many it serves, or empty'),
+    ingredients: LIST(S('one ingredient with its amount, e.g. "200 g paneer"'), 'every ingredient'),
+    steps: LIST(S('one short step'), 'the method, in order'),
+  }, ['name', 'ingredients', 'steps'], 'only when there is a recipe'),
+  places: LIST(OBJ({
+    name: S('the place’s own name'), area: S('neighbourhood or street, or empty'), city: S('city, or empty'),
+    kind: S('café, restaurant, beach, viewpoint, hotel, shop…'), why: S('what is good there, a few words, or empty'),
+  }, ['name']), 'every place named (cafés, restaurants, spots, hotels); only real names that are said or shown'),
+  products: LIST(OBJ({
+    name: S('the product'), brand: S('brand, or empty'), price: S('price as said, e.g. "₹1,299", or empty'), why: S('a few words, or empty'),
+  }, ['name']), 'every product recommended or shown by name'),
+  works: LIST(OBJ({
+    title: S('title'), by: S('author, director, artist or host, or empty'), year: S('year, or empty'),
+    kind: S('book, film, show, podcast, music, game or course'), where: S('where to read, watch or listen if said, or empty'),
+  }, ['title', 'kind']), 'books, films, shows, podcasts, music, games or courses recommended'),
+  steps: OBJ({ name: S('what it is, e.g. "20-minute abs workout"'), list: LIST(S('one step, move or exercise with reps or time')) }, ['name', 'list'], 'a workout, routine, tutorial or how-to, step by step'),
+  tips: LIST(S('one short useful tip'), 'other useful points, at most 6'),
+}, ['title', 'summary', 'app', 'collection']);
+
+const PROMPT = (apps) => [
+  'Someone saved this from the internet (a reel, a TikTok, a YouTube video, a web page) or typed it as a note, to come back to later.',
+  'Pull out everything useful so they can act on it without opening it again: a recipe’s ingredients and steps, every place named, every product, every book or film recommended, a workout’s moves, useful tips.',
+  'Use only what is in the content: the video, the caption, the page words, the text on the picture. Never invent places, ingredients, products or prices.',
+  'For a note the person typed, you may add well-known facts (a book’s author, a film’s year, the city a famous place is in).',
+  'Leave out sections that do not apply. Write in plain English (translate Tamil or Hindi).',
+  'Then choose the app and the collection it belongs in from this list (app key: collections):',
+  ...Object.entries(apps).map(([k, subs]) => `${k}: ${subs.join(' | ')}`),
+].join('\n');
+
+/* the cover picture, as Gemini takes pictures (at most 1.5 MB) */
+async function picture(url) {
+  if (!url) return null;
+  const r = await readUrl(url, { accept: 'image/*', max: 1500 * 1024, want: /^image\/(jpeg|png|webp)/i, timeout: 6000 }).catch(() => null);
+  if (!r || r.cut) return null;
+  return { inline_data: { mime_type: r.type.split(';')[0], data: r.body.toString('base64') } };
+}
+/* a YouTube link as Gemini reads videos: watch?v=… */
+function watchUrl(url) {
+  const id = (url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/) || [])[1];
+  return id ? 'https://www.youtube.com/watch?v=' + id : '';
+}
+
+async function gemini(key, parts, video) {
+  const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA, ...(video ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}) },
+    }),
+    signal: AbortSignal.timeout(50000),
+  });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) return { status: r.status, error: (out.error && out.error.message) || 'Gemini could not read it.' };
+  const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
+  try { return { got: JSON.parse(text) }; } catch { return { status: 502, error: 'Gemini’s answer could not be read.' }; }
+}
+
+/* keep the answer small and plain, whatever came back */
+const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
+function clean(g, apps) {
+  const app = apps[g.app] ? g.app : '';
+  const out = { title: str(g.title, 80), summary: str(g.summary, 220), app, collection: app && apps[app].includes(g.collection) ? g.collection : '' };
+  if (g.recipe && arr(g.recipe.ingredients, 40).length) {
+    out.recipe = { name: str(g.recipe.name, 80), time: str(g.recipe.time, 30), serves: str(g.recipe.serves, 30), ingredients: arr(g.recipe.ingredients, 40).map((x) => str(x, 90)).filter(Boolean), steps: arr(g.recipe.steps, 25).map((x) => str(x, 300)).filter(Boolean) };
+  }
+  const places = arr(g.places, 20).map((p) => ({ name: str(p && p.name, 80), area: str(p && p.area, 60), city: str(p && p.city, 40), kind: str(p && p.kind, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
+  if (places.length) out.places = places;
+  const products = arr(g.products, 20).map((p) => ({ name: str(p && p.name, 90), brand: str(p && p.brand, 40), price: str(p && p.price, 30), why: str(p && p.why, 100) })).filter((p) => p.name);
+  if (products.length) out.products = products;
+  const works = arr(g.works, 20).map((w) => ({ title: str(w && w.title, 90), by: str(w && w.by, 60), year: str(w && w.year, 8), kind: str(w && w.kind, 12).toLowerCase(), where: str(w && w.where, 60) })).filter((w) => w.title);
+  if (works.length) out.works = works;
+  if (g.steps && arr(g.steps.list, 30).length) out.steps = { name: str(g.steps.name, 80), list: arr(g.steps.list, 30).map((x) => str(x, 200)).filter(Boolean) };
+  const tips = arr(g.tips, 6).map((x) => str(x, 200)).filter(Boolean);
+  if (tips.length) out.tips = tips;
+  return out;
+}
+
+module.exports = async (req, res) => {
+  if (cors(req, res)) return;
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(503).json({ error: 'Reading saves is not set up yet.' });
+  if (!(await signedIn(req))) return res.status(401).json({ error: 'Sign in first.' });
+
+  const body = req.body || {};
+  const url = /^https?:\/\//i.test(String(body.url || '')) ? String(body.url).trim().slice(0, 2000) : '';
+  const typed = str(body.text, 1500), known = str(body.title, 200);
+  const apps = {};
+  for (const [k, v] of Object.entries(body.apps || {}).slice(0, 12)) if (/^[a-z]{2,10}$/.test(k) && Array.isArray(v)) apps[k] = v.slice(0, 15).map((x) => str(x, 40));
+  if (!Object.keys(apps).length) return res.status(400).json({ error: 'Send the apps.' });
+  if (!url && !typed) return res.status(400).json({ error: 'Send a link or a note.' });
+
+  try {
+    const parts = [{ text: PROMPT(apps) }];
+    let video = false;
+    if (url && isYouTube(url) && watchUrl(url)) {
+      /* Gemini watches a public YouTube video itself */
+      parts.push({ text: `A YouTube video${known ? ' titled "' + known + '"' : ''}.${typed ? ' The person also wrote: ' + typed : ''}` });
+      parts.push({ file_data: { file_uri: watchUrl(url) } });
+      video = true;
+    } else if (url) {
+      const page = await readPage(url).catch(() => null);
+      const words = page ? [
+        'Title: ' + (meta(page.html, ['og:title', 'twitter:title']) || decode((page.html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1]) || known),
+        'Caption or description: ' + meta(page.html, ['og:description', 'description', 'twitter:description']),
+        'Page words: ' + pageText(page.html),
+      ].join('\n') : 'Title: ' + known;
+      parts.push({ text: `Saved link: ${url}\n${typed ? 'The person wrote: ' + typed + '\n' : ''}${words}` });
+      const pic = page ? await picture(meta(page.html, ['og:image:secure_url', 'og:image', 'twitter:image'])) : null;
+      if (pic) { parts.push({ text: 'Its cover picture (read any text on it):' }); parts.push(pic); }
+    } else {
+      parts.push({ text: 'A note the person typed: ' + typed });
+    }
+
+    let r = await gemini(key, parts, video);
+    /* a video Gemini can't watch (too long, private): try again from its title alone */
+    if (r.error && video) r = await gemini(key, [parts[0], { text: `A YouTube video titled "${known}". ${typed}` }], false);
+    if (r.error) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up.' : r.error });
+    return res.status(200).json({ got: clean(r.got || {}, apps) });
+  } catch {
+    return res.status(422).json({ error: 'That could not be read.' });
+  }
+};
+/* reading a video takes a while */
+module.exports.config = { maxDuration: 60 };
