@@ -172,12 +172,15 @@ async function readPin(url) {
   /* an idea pin's own recipe (ingredients, steps) and every page's words, for /api/extract */
   const words = [meta2.recipe_data ? 'Recipe on the pin: ' + JSON.stringify(meta2.recipe_data).slice(0, 4000) : '', slides.map((x, i) => x.text && 'Page ' + (i + 1) + ': ' + x.text).filter(Boolean).join('\n')].filter(Boolean).join('\n');
   const source = decode(rich.url || p.link || '');
+  /* the smallest mp4 of the pin's video, for Gemini to watch (it reads a small one as well, and sooner) */
+  const sizes = Object.values(((p.videos || {}).video_list) || {}).filter((x) => x && /\.mp4(\?|$)/.test(String(x.url)));
+  const small = sizes.sort((a, b) => (Number(a.width) || 9999) - (Number(b.width) || 9999)).find((x) => (Number(x.width) || 0) >= 360) || sizes[0];
   return {
     id,
     title: decode(rich.title || p.grid_title || p.title || meta2.pin_title || '').slice(0, 160),
     description: decode(p.description || rich.description || '').slice(0, 1500),
     image: String(img.url || '').replace(/^http:/, 'https:'),
-    video: v ? v.url : '', poster: v ? v.poster : '', seconds: v ? v.seconds : 0,
+    video: v ? v.url : '', poster: v ? v.poster : '', seconds: v ? v.seconds : 0, clip: small ? String(small.url) : (v ? v.url : ''),
     source: /^https?:\/\//.test(source) && !isPinterest(source) ? source : '',
     site: decode(rich.site_name || '').slice(0, 60),
     recipe: !!rich.recipe,

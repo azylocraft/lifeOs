@@ -62,6 +62,7 @@ const PROMPT = (apps) => [
   'Someone saved this from the internet (a reel, a TikTok, a YouTube video, a web page) or typed it as a note, to come back to later.',
   'Pull out everything useful so they can act on it without opening it again: a recipe’s ingredients and steps, every place named, every product, every book or film recommended, a workout’s moves, useful tips.',
   'Use only what is in the content: the video, the caption, the page words, the text on the picture. Never invent places, ingredients, products or prices.',
+  'A cooking video counts as a recipe even with only hashtags under it: what is seen going into the pan is in the content.',
   'For a note the person typed, you may add well-known facts (a book’s author, a film’s year, the city a famous place is in).',
   'Leave out sections that do not apply. Write in plain English (translate Tamil or Hindi).',
   'Then choose the app and the collection it belongs in from this list (app key: collections):',
@@ -90,7 +91,7 @@ async function gemini(key, parts, video) {
       contents: [{ parts }],
       generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA, ...(video ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}) },
     }),
-    signal: AbortSignal.timeout(50000),
+    signal: AbortSignal.timeout(video ? 90000 : 45000),
   });
   const out = await r.json().catch(() => ({}));
   if (!r.ok) return { status: r.status, error: (out.error && out.error.message) || 'Gemini could not read it.' };
@@ -163,9 +164,9 @@ module.exports = async (req, res) => {
       /* the pin's video itself: Gemini watches it and reads the words on screen (or the YouTube video it links to) */
       const tube = !pin.video && isYouTube(pin.source) && watchUrl(pin.source);
       if (tube) { parts.push({ text: 'The YouTube video the pin links to:' }); parts.push({ file_data: { file_uri: tube } }); video = true; }
-      const clip = !tube && pin.video && pin.seconds <= 600 ? await readUrl(pin.video, { accept: 'video/mp4', max: 14 * 1024 * 1024, want: /^video\/mp4/i, timeout: 15000 }).catch(() => null) : null;
+      const clip = !tube && pin.video && pin.seconds <= 900 ? await readUrl(pin.clip || pin.video, { accept: 'video/mp4', max: 18 * 1024 * 1024, want: /^video\/mp4/i, timeout: 20000 }).catch(() => null) : null;
       if (clip && !clip.cut) {
-        parts.push({ text: 'The pin’s video (watch it, listen, and read the words on screen):' });
+        parts.push({ text: 'The pin’s video (watch it, listen, and read the words on screen). If it is a cooking video, write out its recipe from what you see and hear even when nothing is written: every ingredient shown or said as it goes in (chicken, paneer, onion, spices…; the amount only when shown or said), and the steps in order as they happen.' });
         parts.push({ inline_data: { mime_type: 'video/mp4', data: clip.body.toString('base64') } });
         video = true;
       } else if (!tube) {
@@ -202,4 +203,4 @@ module.exports = async (req, res) => {
   }
 };
 /* reading a video takes a while */
-module.exports.config = { maxDuration: 60 };
+module.exports.config = { maxDuration: 180 };
