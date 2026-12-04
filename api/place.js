@@ -6,7 +6,7 @@
  * writes what reviews say, then it puts that into the profile below. Anything not found stays empty (never guessed).
  * Signed-in Logtra users only.
  */
-const { geminiKey, safeError, cors, signedIn } = require('./_page');
+const { geminiModels, geminiKey, safeError, cors, signedIn } = require('./_page');
 
 const S = (description) => ({ type: 'STRING', description });
 const LIST = (description) => ({ type: 'ARRAY', items: { type: 'STRING' }, description });
@@ -40,7 +40,6 @@ const SCHEMA = {
   },
 };
 
-const MODELS = () => [...new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'])];
 async function gemini(key, model, body, ms) {
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms),
@@ -70,7 +69,8 @@ module.exports = async (req, res) => {
     ' Short lines. Only what you find; say "not mentioned" for the rest.';
   /* with Google Search on two models; then, if search is busy or used up, from what Gemini knows of the place */
   let searched = true;
-  const tries = [...MODELS().slice(0, 2).map((m) => [m, true]), ...MODELS().map((m) => [m, false])];
+  const models = await geminiModels(key);
+  const tries = [...models.slice(0, 2).map((m) => [m, true]), ...models.map((m) => [m, false])];
   for (const [model, withSearch] of tries) {
     const left = 36000 - (Date.now() - started);
     if (left < 6000) break;
@@ -84,7 +84,7 @@ module.exports = async (req, res) => {
   }
   if (!notes) return res.status(last.status === 429 ? 429 : 502).json({ error: last.status === 429 ? 'Today’s free Gemini use is up. Try again tomorrow.' : 'Gemini said: ' + last.error });
   /* 2. into the profile */
-  for (const model of MODELS()) {
+  for (const model of models) {
     if (Date.now() - started > 50000) break;
     const r = await gemini(key, model, {
       contents: [{ parts: [{ text: `Put these review notes about "${name}" into the fields. Leave a field empty when the notes don't say it ("not mentioned" = empty). Never add anything.\n\n${notes}` }] }],

@@ -14,7 +14,7 @@
  * (a recipe blog's full method) and its video itself when it is short enough to send (got.media).
  * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips?, media? } } or { error }
  */
-const { placePic, pagePictures, geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
+const { geminiModels, placePic, pagePictures, geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
 
 const S = (description) => ({ type: 'STRING', description });
 const LIST = (items, description) => ({ type: 'ARRAY', items, description });
@@ -105,11 +105,10 @@ function watchUrl(url) {
   return id ? 'https://www.youtube.com/watch?v=' + id : '';
 }
 
-const MODELS = [process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash'];
 /* Gemini, and when it is busy or today's free reading is used up on one model, the next model */
 async function ask(key, parts, video, until) {
   let r = { status: 502, error: 'Gemini could not read it.' };
-  for (const model of [...new Set(MODELS)]) {
+  for (const model of await geminiModels(key)) {
     if (Date.now() > until - (video ? 30000 : 15000)) break;
     r = await gemini(key, parts, video, model, Math.min(video ? 90000 : 45000, until - Date.now())).catch((e) => ({ status: 504, error: String((e && e.message) || e) }));
     if (!r.error || ![429, 500, 503, 504, 404].includes(r.status)) return r;
@@ -138,7 +137,7 @@ async function lookUp(key, text) {
   const q = 'Look this up and say in a few short lines what it is. For a place: its kind, address area, city, state, country, ' +
     'price for two or per night, what it is known for, opening hours and rating if known. For a film, show, book or game: year, ' +
     'director or author, main cast, crew, runtime, language, where to watch, and the story in one line. Only facts you find.\n\n' + text;
-  for (const model of [...new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash'])]) {
+  for (const model of (await geminiModels(key)).slice(0, 2)) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ contents: [{ parts: [{ text: q }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2 } }),

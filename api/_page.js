@@ -115,6 +115,28 @@ function geminiKey() {
   const raw = String(process.env.GEMINI_API_KEY || '');
   return raw.split(/\s+/).find((t) => /^[A-Za-z0-9._-]{20,}$/.test(t)) || '';
 }
+/* the Gemini Flash models this key can use now, best first (Google retires names, e.g. gemini-2.5-flash; each model
+   has its own free daily allowance, so trying several stretches a day further). Asked once an hour */
+let modelCache = { at: 0, list: [] };
+const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+async function geminiModels(key) {
+  if (Date.now() - modelCache.at < 3600000 && modelCache.list.length) return modelCache.list;
+  let list = [];
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(4000) });
+    const j = r.ok ? await r.json() : {};
+    const ver = (n) => Number((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+    list = (j.models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => String(m.name).replace(/^models\//, ''))
+      .filter((n) => /^gemini-.*flash/.test(n) && !/image|tts|audio|live|embed|thinking|robotics|computer|exp/.test(n))
+      .sort((a, b) => (/-latest$/.test(b) - /-latest$/.test(a)) || (/lite/.test(a) - /lite/.test(b)) || (/preview/.test(a) - /preview/.test(b)) || ver(b) - ver(a));
+  } catch { /* the usual two */ }
+  const named = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : [];
+  modelCache = { at: Date.now(), list: [...new Set([...named, ...(list.length ? list : FALLBACK_MODELS)])].slice(0, 6) };
+  return modelCache.list;
+}
+
 /* an error message safe to show: no key, no long token-like words */
 function safeError(msg) {
   return String(msg || '').replace(/[A-Za-z0-9._@-]{20,}|\S*@\S*/g, '…').replace(/\s+/g, ' ').trim().slice(0, 160);
@@ -283,4 +305,4 @@ async function readPin(url) {
   };
 }
 
-module.exports = { placePic, pagePictures, geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
+module.exports = { geminiModels, placePic, pagePictures, geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };

@@ -10,7 +10,7 @@
  * Reply: { list: [ { title, line, why, kind, city, area, date, venue, year, by, genre, where, url, image, recipe? } ] }
  * Signed-in Logtra users only; the same GEMINI_API_KEY as the voice and the save reader.
  */
-const { placePic, geminiKey, safeError, cors, signedIn } = require('./_page');
+const { geminiModels, placePic, geminiKey, safeError, cors, signedIn } = require('./_page');
 
 const KINDS = ['recipes', 'events', 'activities', 'eats', 'cafes', 'watch', 'reads', 'play'];
 /* the JSON list in an answer: in a ```json block, or the first "[{" … "]" that reads (a searched answer also carries
@@ -148,9 +148,11 @@ module.exports = async (req, res) => {
        time count too, marked as usual (no made-up dates) */
     const knowPrompt = prompt + (['events'].includes(b.kind)
       ? '\nSearch is not available now: answer from what you know. List events announced for those dates, and also the well-known annual or regular events that usually happen in that place at that time of year (leave their date "" and say "Usually in <month>" in why). Never invent an event.'
-      : '\nSearch is not available now: answer from what you know.');
+      : b.kind === 'activities'
+        ? '\nSearch is not available now: answer from what you know. List well-known places and experiences in that city that run all year (studios and classes, adventure and trampoline parks, trails and treks, tours and heritage walks, game zones, spas, water sports, cooking classes, volunteering); "time" is when they are usually open. Never invent a place.'
+        : '\nSearch is not available now: answer from what you know.');
     const started = Date.now();
-    const models = [...new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'])];
+    const models = await geminiModels(key);
     /* one searched try (slow, and often refused when asked for a fixed shape), then from what Gemini knows, model after model */
     const tries = [...(search ? [[models[0], true]] : []), ...models.map((m) => [m, false])];
     let raw = [], last = { status: 502, error: 'Could not find any right now.' };
