@@ -138,7 +138,24 @@ function mp4Of(o, depth = 0) {
   for (const k of Object.keys(o)) { const f = mp4Of(o[k], depth + 1); if (f) return f; }
   return null;
 }
-/* { id, title, description, image, video, poster, seconds, source, site, ingredients } or null */
+/* an idea pin's (or a carousel's) pages: each one's picture, its video if it moves, and its words */
+function slidesOf(p) {
+  const pick = (imgs) => imgs && (imgs['736x'] || imgs['750x'] || imgs.originals || Object.values(imgs)[0]);
+  const out = [];
+  for (const pg of ((p.story_pin_data || {}).pages || []).slice(0, 20)) {
+    const blocks = pg.blocks || [];
+    const img = pick((pg.image_adjusted || {}).images) || pick((pg.image || {}).images) || pick(((blocks.find((b) => b.image) || {}).image || {}).images);
+    const v = mp4Of(pg);
+    const text = blocks.map((b) => decode(b.text || '')).filter(Boolean).join(' · ').slice(0, 400);
+    if (img || v) out.push({ image: String((img && img.url) || (v && v.poster) || '').replace(/^http:/, 'https:'), video: v ? v.url : '', text });
+  }
+  for (const slot of (((p.carousel_data || {}).carousel_slots) || []).slice(0, 20)) {
+    const img = pick(slot.images);
+    if (img) out.push({ image: String(img.url).replace(/^http:/, 'https:'), video: '', text: decode(slot.title || slot.description || '').slice(0, 300) });
+  }
+  return out;
+}
+/* { id, title, description, image, video, poster, seconds, source, site, ingredients, slides, words } or null */
 async function readPin(url) {
   const id = await pinId(url);
   if (!id) return null;
@@ -148,13 +165,16 @@ async function readPin(url) {
   if (!p || p.error) return null;
   const rich = p.rich_metadata || {}, imgs = p.images || {};
   const img = imgs['564x'] || imgs.orig || Object.values(imgs)[0] || {};
-  const v = mp4Of(p);
+  const v = mp4Of({ videos: p.videos }) || mp4Of(p);
   const ingredients = [];
   for (const c of ((rich.recipe || {}).categorized_ingredients || [])) for (const i of (c.ingredients || [])) if (i && i.name) ingredients.push([i.amt, i.name].filter(Boolean).join(' '));
+  const slides = slidesOf(p), meta2 = (p.story_pin_data || {}).metadata || {};
+  /* an idea pin's own recipe (ingredients, steps) and every page's words, for /api/extract */
+  const words = [meta2.recipe_data ? 'Recipe on the pin: ' + JSON.stringify(meta2.recipe_data).slice(0, 4000) : '', slides.map((x, i) => x.text && 'Page ' + (i + 1) + ': ' + x.text).filter(Boolean).join('\n')].filter(Boolean).join('\n');
   const source = decode(rich.url || p.link || '');
   return {
     id,
-    title: decode(rich.title || p.grid_title || p.title || '').slice(0, 160),
+    title: decode(rich.title || p.grid_title || p.title || meta2.pin_title || '').slice(0, 160),
     description: decode(p.description || rich.description || '').slice(0, 1500),
     image: String(img.url || '').replace(/^http:/, 'https:'),
     video: v ? v.url : '', poster: v ? v.poster : '', seconds: v ? v.seconds : 0,
@@ -162,6 +182,8 @@ async function readPin(url) {
     site: decode(rich.site_name || '').slice(0, 60),
     recipe: !!rich.recipe,
     ingredients: ingredients.slice(0, 40),
+    slides: slides.length > 1 ? slides : [],
+    words,
   };
 }
 

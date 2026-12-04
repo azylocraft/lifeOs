@@ -9,7 +9,8 @@
  * first 800 KB). What is inside a save (a recipe's steps, a video's places) is /api/extract's job.
  *
  * Pinterest pins are asked of Pinterest's public pin feed (its pages are built by scripts): they also
- * bring the pin's video and the page the pin links to (video, source).
+ * bring the pin's video and the page the pin links to (video, source),
+ * and an idea pin's pages (slides: [{ image, video, text }]).
  *
  * Body: { url }   Reply: { title, image, site, description, hint, video?, source? } or { error }
  */
@@ -55,7 +56,7 @@ module.exports = async (req, res) => {
       if (pin) {
         return res.status(200).json({
           title: (pin.title || pin.description.split(/[.!\n]/)[0]).slice(0, 160), image: pin.poster || pin.image, site: 'Pinterest',
-          description: pin.description.slice(0, 300), hint: pin.recipe ? 'recipe' : '', video: pin.video, source: pin.source,
+          description: pin.description.slice(0, 300), hint: pin.recipe ? 'recipe' : '', video: pin.video, source: pin.source, slides: pin.slides,
         });
       }
     }

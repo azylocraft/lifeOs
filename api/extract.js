@@ -154,6 +154,7 @@ module.exports = async (req, res) => {
         'A Pinterest pin' + (pin.site ? ' from ' + pin.site : '') + ': ' + (pin.title || known),
         'Pin description: ' + pin.description,
         pin.ingredients.length ? 'Ingredients listed on the pin: ' + pin.ingredients.join('; ') : '',
+        pin.words,
       ].filter(Boolean).join('\n');
       /* the page the pin links to (often a recipe blog) has the whole method */
       const page = pin.source && !isYouTube(pin.source) ? await readPage(pin.source).catch(() => null) : null;
@@ -171,7 +172,7 @@ module.exports = async (req, res) => {
         const pic = await picture(pin.poster || pin.image);
         if (pic) { parts.push({ text: 'The pin’s picture (read any text on it):' }); parts.push(pic); }
       }
-      media = { image: pin.poster || pin.image, video: pin.video, source: pin.source };
+      media = { image: pin.poster || pin.image, video: pin.video, source: pin.source, ...(pin.slides.length ? { slides: pin.slides } : {}) };
     } else if (url) {
       const page = await readPage(url).catch(() => null);
       const words = page ? [
