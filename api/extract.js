@@ -62,6 +62,7 @@ const PROMPT = (apps) => [
   'Someone saved this from the internet (a reel, a TikTok, a YouTube video, a web page) or typed it as a note, to come back to later.',
   'Pull out everything useful so they can act on it without opening it again: a recipe’s ingredients and steps, every place named, every product, every book or film recommended, a workout’s moves, useful tips.',
   'Use only what is in the content: the video, the caption, the page words, the text on the picture. Never invent places, ingredients, products or prices.',
+  'Pull out what THE SAVE ITSELF is about. When it is about one place, one dish or one product (one hotel, one café), give just that one; a page it links to only fills in that one’s details (its name, area, what is good). List several only when the save itself is a list ("10 cafés in Goa", a haul). Never copy a linked page’s other places, products or recipes into the answer.',
   'A cooking video counts as a recipe even with only hashtags under it: what is seen going into the pan is in the content.',
   'For a note the person typed, you may add well-known facts (a book’s author, a film’s year, the city a famous place is in).',
   'Leave out sections that do not apply. Write in plain English (translate Tamil or Hindi).',
@@ -163,14 +164,14 @@ module.exports = async (req, res) => {
       video = true;
     } else if (url && isPinterest(url) && (pin = await readPin(url).catch(() => null))) {
       let words = [
-        'A Pinterest pin' + (pin.site ? ' from ' + pin.site : '') + ': ' + (pin.title || known),
+        'THE SAVE ITSELF, a Pinterest pin' + (pin.site ? ' from ' + pin.site : '') + ': ' + (pin.title || known),
         'Pin description: ' + pin.description,
         pin.ingredients.length ? 'Ingredients listed on the pin: ' + pin.ingredients.join('; ') : '',
         pin.words,
       ].filter(Boolean).join('\n');
       /* the page the pin links to (often a recipe blog) has the whole method */
       const page = pin.source && !isYouTube(pin.source) ? await readPage(pin.source).catch(() => null) : null;
-      if (page) words += '\nThe page the pin links to (' + page.url.href + '):\nPage words: ' + pageText(page.html, 14000);
+      if (page) words += '\n\nThe page the pin links to (' + page.url.href + '), only to fill in the details of what the pin itself is about; it may also list many other things, which are not part of this save:\nPage words: ' + pageText(page.html, 14000);
       parts.push({ text: `Saved link: ${url}\n${typed ? 'The person wrote: ' + typed + '\n' : ''}${words}` });
       /* the pin's video itself: Gemini watches it and reads the words on screen (or the YouTube video it links to) */
       const tube = !pin.video && isYouTube(pin.source) && watchUrl(pin.source);
