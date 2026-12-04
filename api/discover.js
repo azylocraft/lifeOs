@@ -10,7 +10,7 @@
  * Reply: { list: [ { title, line, why, kind, city, area, date, venue, year, by, genre, where, url, image, recipe? } ] }
  * Signed-in Logtra users only; the same GEMINI_API_KEY as the voice and the save reader.
  */
-const { cors, signedIn } = require('./_page');
+const { geminiKey, safeError, cors, signedIn } = require('./_page');
 
 const KINDS = ['recipes', 'events', 'eats', 'cafes', 'watch', 'reads', 'play'];
 const str = (v, n = 160) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
@@ -65,7 +65,7 @@ async function wikiPic(title, kind) {
 
 module.exports = async (req, res) => {
   if (cors(req, res)) return;
-  const key = process.env.GEMINI_API_KEY;
+  const key = geminiKey();
   if (!key) return res.status(503).json({ error: 'Finding new things is not set up yet.' });
   if (!(await signedIn(req))) return res.status(401).json({ error: 'Sign in first.' });
   const b = req.body || {};
@@ -85,7 +85,7 @@ module.exports = async (req, res) => {
       signal: AbortSignal.timeout(50000),
     });
     const out = await r.json().catch(() => ({}));
-    if (!r.ok) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free limit is used up.' : (out.error && out.error.message) || 'Could not find any right now.' });
+    if (!r.ok) return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free limit is used up.' : safeError(out.error && out.error.message) || 'Could not find any right now.' });
     const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
     const a = text.indexOf('['), z = text.lastIndexOf(']');
     let raw = [];

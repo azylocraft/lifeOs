@@ -11,6 +11,7 @@
  */
 const SUPABASE_URL = 'https://iglvfnjrpicmzycajany.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_9mGWJCKJQNxcC8RWdzCFRg_5xD8nYqy'; // the public key, same as the app's
+const { geminiKey, safeError } = require('./_page');
 
 const PROMPT = [
   'This is a short voice note for a personal journal, tasks and expenses app.',
@@ -24,7 +25,7 @@ const PROMPT = [
 
 module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Use POST.' });
-  const key = process.env.GEMINI_API_KEY;
+  const key = geminiKey();
   if (!key) return res.status(503).json({ error: 'Voice translation is not set up yet.' });
 
   /* signed-in Logtra users only */
@@ -49,7 +50,7 @@ module.exports = async (req, res) => {
   const out = await r.json().catch(() => ({}));
   if (!r.ok) {
     const limited = r.status === 429;
-    return res.status(limited ? 429 : 502).json({ error: limited ? 'Today’s free translation limit is used up.' : (out.error && out.error.message) || 'Gemini could not read the audio.' });
+    return res.status(limited ? 429 : 502).json({ error: limited ? 'Today’s free translation limit is used up.' : safeError(out.error && out.error.message) || 'Gemini could not read the audio.' });
   }
   const text = ((out.candidates && out.candidates[0] && out.candidates[0].content && out.candidates[0].content.parts) || [])
     .map((p) => p.text || '').join('').trim();

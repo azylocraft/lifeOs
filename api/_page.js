@@ -109,6 +109,17 @@ async function readPage(start) {
   return r ? { html: r.body.toString('utf8'), url: r.url } : null;
 }
 
+/* the Gemini key from Vercel's settings, as one clean word: a pasted note, a name or a second copy
+ * around it would make an invalid header (and the error would show the key to the person) */
+function geminiKey() {
+  const raw = String(process.env.GEMINI_API_KEY || '');
+  return raw.split(/\s+/).find((t) => /^[A-Za-z0-9._-]{20,}$/.test(t)) || '';
+}
+/* an error message safe to show: no key, no long token-like words */
+function safeError(msg) {
+  return String(msg || '').replace(/[A-Za-z0-9._@-]{20,}|\S*@\S*/g, '…').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
 const isYouTube = (url) => /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(url);
 
 /* ---------- Pinterest: a pin's own data from Pinterest's public pin widget feed ---------- */
@@ -190,4 +201,4 @@ async function readPin(url) {
   };
 }
 
-module.exports = { signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };
+module.exports = { geminiKey, safeError, signedIn, cors, safeUrl, decode, meta, pageText, readUrl, readPage, isYouTube, isPinterest, readPin };

@@ -14,7 +14,7 @@
  * (a recipe blog's full method) and its video itself when it is short enough to send (got.media).
  * Reply: { got: { title, summary, app, collection, recipe?, places?, products?, works?, steps?, tips?, media? } } or { error }
  */
-const { cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
+const { geminiKey, safeError, cors, signedIn, meta, decode, pageText, readPage, readUrl, isYouTube, isPinterest, readPin } = require('./_page');
 
 const S = (description) => ({ type: 'STRING', description });
 const LIST = (items, description) => ({ type: 'ARRAY', items, description });
@@ -140,7 +140,7 @@ function clean(g, apps) {
 
 module.exports = async (req, res) => {
   if (cors(req, res)) return;
-  const key = process.env.GEMINI_API_KEY;
+  const key = geminiKey();
   if (!key) return res.status(503).json({ error: 'Reading saves is not set up yet.' });
   if (!(await signedIn(req))) return res.status(401).json({ error: 'Sign in first.' });
 
@@ -203,15 +203,15 @@ module.exports = async (req, res) => {
     let r = await ask(key, parts, video, until);
     /* a video Gemini can't watch (too long, too big, private): try again from its words and picture */
     if (r.error && video) {
-      console.log('extract: video not read', r.status, r.error);
+      console.log('extract: video not read', r.status, safeError(r.error));
       const still = parts.filter((p) => !p.file_data && !(p.inline_data && /^video\//.test(p.inline_data.mime_type)));
       const pic = pin ? await picture(pin.poster || pin.image) : null;
       if (pic) still.push({ text: 'The pin’s picture (read any text on it):' }, pic);
       r = await ask(key, still.length > 1 ? still : [parts[0], { text: `A YouTube video titled "${known}". ${typed}` }], false, until);
     }
     if (r.error) {
-      console.log('extract: failed', r.status, r.error);
-      return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up. Try again tomorrow.' : 'Gemini said: ' + String(r.error).slice(0, 160) });
+      console.log('extract: failed', r.status, safeError(r.error));
+      return res.status(r.status === 429 ? 429 : 502).json({ error: r.status === 429 ? 'Today’s free reading limit is used up. Try again tomorrow.' : 'Gemini said: ' + safeError(r.error) });
     }
     const got = clean(r.got || {}, apps);
     if (media) got.media = media;
