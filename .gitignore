@@ -11,3 +11,6 @@ Thumbs.db
 # the Expo phone app lives in its own repository
 logtra/
 
+
+# the Flutter rebuild lives in its own repository too
+logtra_flutter/
